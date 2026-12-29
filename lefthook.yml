@@ -1,0 +1,12 @@
+---
+pre-commit:
+  commands:
+    golangci-lint:
+      run: golangci-lint run
+      fail_text: >
+        golangci-lint failed — fix the issues above before committing.
+    yamllint:
+      glob: "*.{yaml,yml}"
+      run: yamllint {staged_files}
+      fail_text: >
+        yamllint failed — fix the issues above before committing.

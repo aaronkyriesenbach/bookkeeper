@@ -60,8 +60,9 @@ One `Forge` value serves one account.
 
 ```go
 type Forge interface {
+    Capabilities() Capabilities
     Repositories(ctx context.Context) ([]Repository, error)
-    Inspect(ctx context.Context, repo Repository, query Query) (Snapshot, error)
+    Inspect(ctx context.Context, repo Repository) (Snapshot, error)
     DeleteBranch(ctx context.Context, repo Repository, branch Branch) error
     ArchiveRepository(ctx context.Context, repo Repository) error
     DeleteRepository(ctx context.Context, repo Repository) error

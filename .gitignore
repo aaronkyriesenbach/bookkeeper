@@ -1,0 +1,13 @@
+/bookkeeper
+/bin/
+*.test
+*.out
+.env
+*.pem
+/config.yaml
+/data/
+*.db
+*.db-shm
+*.db-wal
+/result
+/.direnv/
