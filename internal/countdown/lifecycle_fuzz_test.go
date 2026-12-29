@@ -21,8 +21,14 @@ var fuzzZones = []string{"UTC", "America/New_York", "Australia/Lord_Howe", "Asia
 
 var fuzzDurations = []config.Duration{hour, 6 * hour, day, 2 * day, 7 * day, 30 * day}
 
+type warning struct {
+	at     time.Time
+	quoted time.Time
+}
+
 type oracle struct {
 	delivered   map[countdown.Entry]time.Time
+	warning     warning
 	firstNotice time.Time
 	quoted      time.Time
 	exact       bool
@@ -95,6 +101,10 @@ func (l *lifecycle) checkAction() {
 		}
 	}
 	switch {
+	case l.oracle.warning.at.IsZero():
+		l.fatalf("acted without a floor notice that quoted a full floor")
+	case l.now.Sub(l.oracle.warning.at) < floor || l.now.Before(l.oracle.warning.quoted):
+		l.fatalf("acted less than the floor after the floor notice", offset(l.oracle.warning.at))
 	case last.IsZero() || !last.Before(l.now):
 		l.fatalf("acted without the last entry delivered in an earlier run")
 	case l.oracle.firstNotice.IsZero() || l.now.Sub(l.oracle.firstNotice) < floor:
@@ -122,6 +132,7 @@ func (l *lifecycle) recordDelivery(step countdown.Step) {
 				delete(l.oracle.delivered, entry)
 			}
 		}
+		l.oracle.warning = warning{}
 		if step.Due.Sub(l.now) < time.Duration(floor) {
 			l.fatalf("new due time after expiry is closer than the floor", offset(step.Due))
 		}
@@ -141,6 +152,12 @@ func (l *lifecycle) recordDelivery(step countdown.Step) {
 	}
 	if !l.oracle.quoted.IsZero() && !step.Due.Equal(l.oracle.quoted) && !step.Requoted {
 		l.fatalf("quoted time moved without saying so", offset(step.Due), offset(l.oracle.quoted))
+	}
+	if l.oracle.warning.at.IsZero() && (step.Entry.Final || step.Entry.Before == floor) {
+		if step.Due.Sub(l.now) < time.Duration(floor) {
+			l.fatalf("sent the only floor notice with less than the floor left", offset(step.Due))
+		}
+		l.oracle.warning = warning{at: l.now, quoted: step.Due}
 	}
 	l.oracle.delivered[step.Entry] = l.now
 	if l.oracle.firstNotice.IsZero() {
@@ -290,8 +307,11 @@ func (l *lifecycle) advanceAsDeclared(interval time.Duration) {
 		l.now = l.now.Add(interval)
 		return
 	}
-	if l.random.IntN(4) == 0 {
+	switch l.random.IntN(4) {
+	case 0:
 		next = next.Add(l.randomSpan(schedule.StartTolerance - time.Minute))
+	case 1:
+		next = next.Add(-time.Duration(l.random.Int64N(int64(schedule.EarlyStartTolerance) + 1)))
 	}
 	l.now = l.schedule.RunTime(next)
 }
@@ -340,12 +360,21 @@ func runLifecycle(t *testing.T, seed uint64) {
 	limit := time.Time{}
 	runsPastLimit := 0
 	expiries := 0
+	moves := 0
 	l.history = append(l.history, "runs as declared from here")
 	for range 20000 {
 		l.advanceAsDeclared(interval)
+		due := l.state.Due
 		step, acted := l.execute(runConditions{})
 		if acted {
 			return
+		}
+		if !due.IsZero() && !l.state.Due.Equal(due) {
+			moves++
+			limit = time.Time{}
+		}
+		if moves > 1 {
+			l.fatalf("due time moved twice although every run happened")
 		}
 		if step.Expired {
 			expiries++
@@ -354,6 +383,7 @@ func runLifecycle(t *testing.T, seed uint64) {
 			l.fatalf("expired twice although every run happened")
 		}
 		if limit.IsZero() || step.Expired {
+			runsPastLimit = 0
 			limit = l.now.Add(floor)
 			if l.state.Due.After(limit) {
 				limit = l.state.Due

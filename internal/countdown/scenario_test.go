@@ -185,9 +185,9 @@ func TestS3FloorNoticeFailsOnce(t *testing.T) {
 		"90d 30d due 120d",
 		"113d 7d due 120d",
 		"119d 1d due 120d FAILED",
-		"119d6h 1d due 120d",
-		"119d18h final due 120d",
-		"120d act",
+		"119d6h 1d due 120d6h requoted",
+		"120d final due 120d6h",
+		"120d6h act",
 	)
 }
 
@@ -233,14 +233,26 @@ func TestS4TwoMonthsWithoutEvaluation(t *testing.T) {
 	}
 }
 
-func TestS5MissedRunThatDoesNotDelayTheLastEntry(t *testing.T) {
+func TestS5MissedRunThatDelaysNeitherTheFloorNoticeNorTheLastEntry(t *testing.T) {
 	m := simulate(t, sixHourly, defaultNotices())
-	m.every(at(90, 0), at(130, 0), sixHours, at(119, 0), at(120, 0))
+	m.every(at(90, 0), at(130, 0), sixHours, at(113, 0), at(120, 0))
+	m.expect(
+		"90d 30d due 120d",
+		"113d6h 7d due 120d",
+		"119d 1d due 120d",
+		"119d18h final due 120d",
+		"120d6h act",
+	)
+}
+
+func TestS5MissedFloorNoticeRunMovesTheDueTime(t *testing.T) {
+	m := simulate(t, sixHourly, defaultNotices())
+	m.every(at(90, 0), at(130, 0), sixHours, at(119, 0))
 	m.expect(
 		"90d 30d due 120d",
 		"113d 7d due 120d",
-		"119d6h 1d due 120d",
-		"119d18h final due 120d",
+		"119d6h 1d due 120d6h requoted",
+		"120d final due 120d6h",
 		"120d6h act",
 	)
 }
@@ -661,18 +673,204 @@ func TestOnlyTheMostUrgentEntryIsSent(t *testing.T) {
 	)
 }
 
-func TestLateLastEntryMovesTheDueTime(t *testing.T) {
+func TestFloorNoticeFailingUntilTheDueTimeKeepsTheFullFloor(t *testing.T) {
 	m := simulate(t, sixHourly, notices(false, 30*day, day))
 	m.fails = func(now time.Time) bool { return !now.Before(at(119, 0)) && now.Before(at(120, 0)) }
 	m.every(at(90, 0), at(130, 0), sixHours)
 	m.expect(
 		"90d 30d due 120d",
 		"119d 1d due 120d FAILED",
-		"119d6h 1d due 120d FAILED",
-		"119d12h 1d due 120d FAILED",
-		"119d18h 1d due 120d FAILED",
-		"120d 1d due 120d6h requoted",
+		"119d6h 1d due 120d6h requoted FAILED",
+		"119d12h 1d due 120d12h requoted FAILED",
+		"119d18h 1d due 120d18h requoted FAILED",
+		"120d 1d due 121d requoted",
+		"121d act",
+	)
+}
+
+func TestFloorNoticeFailingAcrossTheDueTimeHoldsBackTheFinalNotice(t *testing.T) {
+	m := simulate(t, sixHourly, defaultNotices())
+	m.fails = func(now time.Time) bool { return !now.Before(at(119, 0)) && !now.After(at(120, 0)) }
+	m.every(at(90, 0), at(130, 0), sixHours)
+	m.expect(
+		"90d 30d due 120d",
+		"113d 7d due 120d",
+		"119d 1d due 120d FAILED",
+		"119d6h 1d due 120d6h requoted FAILED",
+		"119d12h 1d due 120d12h requoted FAILED",
+		"119d18h 1d due 120d18h requoted FAILED",
+		"120d 1d due 121d requoted FAILED",
+		"120d6h 1d due 121d6h requoted",
+		"121d final due 121d6h",
+		"121d6h act",
+	)
+}
+
+func TestFloorNoticeFailingUntilTheFinalRun(t *testing.T) {
+	m := simulate(t, sixHourly, defaultNotices())
+	m.fails = func(now time.Time) bool { return !now.Before(at(119, 0)) && now.Before(at(119, 18)) }
+	m.every(at(90, 0), at(130, 0), sixHours)
+	m.expect(
+		"90d 30d due 120d",
+		"113d 7d due 120d",
+		"119d 1d due 120d FAILED",
+		"119d6h 1d due 120d6h requoted FAILED",
+		"119d12h 1d due 120d12h requoted FAILED",
+		"119d18h 1d due 120d18h requoted",
+		"120d12h final due 120d18h",
+		"120d18h act",
+	)
+}
+
+func TestFailedFinalNoticeAfterAnOnTimeFloorNoticeMovesOneRun(t *testing.T) {
+	m := simulate(t, sixHourly, defaultNotices())
+	m.fails = func(now time.Time) bool { return now.Equal(at(119, 18)) }
+	m.every(at(90, 0), at(130, 0), sixHours)
+	m.expect(
+		"90d 30d due 120d",
+		"113d 7d due 120d",
+		"119d 1d due 120d",
+		"119d18h final due 120d FAILED",
+		"120d final due 120d6h requoted",
 		"120d6h act",
+	)
+}
+
+func TestFinalNoticeInPlaceOfTheFloorNoticeInTimeIsNotPushed(t *testing.T) {
+	weeklyRuns := simulate(t, weekly, defaultNotices())
+	weeklyRuns.every(at(3, 0), at(80, 0), week)
+	weeklyRuns.expect(
+		"3d 30d due 38d",
+		"31d final due 38d",
+		"38d act",
+	)
+
+	uneven := simulate(t, "0 0,1,10 * * *", notices(true, 30*day, 5*hour))
+	for dayNumber := range 60 {
+		for _, hours := range []int{0, 1, 10} {
+			uneven.run(at(dayNumber, hours))
+		}
+	}
+	uneven.expect(
+		"0d 30d due 30d",
+		"29d10h final due 30d",
+		"30d act",
+	)
+}
+
+func TestUndeliveredFloorNoticeNeverMovesTheStoredDueTimeOrActs(t *testing.T) {
+	for _, entries := range []config.Notices{notices(false, 30*day, day), defaultNotices()} {
+		m := simulate(t, sixHourly, entries)
+		m.fails = func(now time.Time) bool { return !now.Before(at(119, 0)) }
+		m.every(at(90, 0), at(160, 0), sixHours)
+		if m.acted || !m.state.Due.Equal(at(120, 0)) {
+			t.Errorf("%v: acted %v, due %s", entries, m.acted, offset(m.state.Due))
+		}
+	}
+}
+
+func TestWithoutScheduleJitteredRunsKeepTheFloorAndFinish(t *testing.T) {
+	cases := []struct {
+		name     string
+		interval time.Duration
+		want     []string
+	}{
+		{"daily", 24*time.Hour + time.Minute, []string{
+			"90d 30d due 120d on-or-after",
+			"113d23m 7d due 120d on-or-after",
+			"119d29m 1d due 120d29m on-or-after requoted",
+			"120d30m final due 120d29m on-or-after next-run",
+			"121d31m act",
+		}},
+		{"weekly", week + time.Minute, []string{
+			"90d 30d due 120d on-or-after",
+			"118d4m 7d due 120d on-or-after",
+			"125d5m 1d due 126d5m on-or-after requoted",
+			"132d6m final due 126d5m on-or-after next-run",
+			"139d7m act",
+		}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			m := simulate(t, "", defaultNotices())
+			m.every(at(90, 0), at(200, 0), test.interval)
+			m.expect(test.want...)
+		})
+	}
+}
+
+func TestMovedDueTimeExpiresFromTheNewTime(t *testing.T) {
+	m := simulate(t, sixHourly, notices(false, 30*day, day))
+	m.run(at(90, 0))
+	m.run(at(119, 6))
+	onTime := *m
+	onTime.log = slices.Clone(m.log)
+	onTime.run(at(121, 6))
+	if !onTime.acted {
+		t.Errorf("did not act within the floor after the moved due time: %v", onTime.log)
+	}
+	m.run(at(121, 12))
+	m.expect(
+		"90d 30d due 120d",
+		"119d6h 1d due 120d6h requoted",
+		"121d12h 1d due 122d12h requoted expired",
+	)
+}
+
+func TestLateFloorNoticePastTheExpiryExpires(t *testing.T) {
+	m := simulate(t, sixHourly, notices(false, 30*day, day))
+	m.run(at(90, 0))
+	m.run(at(121, 6))
+	m.run(at(122, 6))
+	m.expect(
+		"90d 30d due 120d",
+		"121d6h 1d due 122d6h requoted expired",
+		"122d6h act",
+	)
+}
+
+func TestHeldAfterAMovedDueTimeQuotesTheNewTime(t *testing.T) {
+	m := simulate(t, sixHourly, notices(false, 30*day, day))
+	m.run(at(90, 0))
+	m.run(at(119, 6))
+	if step := m.hold(at(120, 0), true); step.Kind != countdown.StepNothing {
+		t.Fatalf("held before the moved due time: %+v", step)
+	}
+	if step := m.hold(at(120, 6), true); step.Kind != countdown.StepQueued || !step.Due.Equal(at(120, 6)) {
+		t.Fatalf("queued step = %+v", step)
+	}
+	m.run(at(121, 12))
+	m.expect(
+		"90d 30d due 120d",
+		"119d6h 1d due 120d6h requoted",
+		"121d12h act",
+	)
+}
+
+func TestScheduleChangeThatLeavesTheFullFloorIsNotPushedFurther(t *testing.T) {
+	m := simulate(t, daily, defaultNotices())
+	m.every(at(90, 0), at(118, 0), 24*time.Hour)
+	m.use("0 12 * * *")
+	m.every(at(119, 12), at(130, 12), 24*time.Hour)
+	m.expect(
+		"90d 30d due 120d",
+		"113d 7d due 120d",
+		"119d12h final due 120d12h requoted",
+		"120d12h act",
+	)
+}
+
+func TestScheduleChangeThatLeavesLessThanTheFloorMovesTheDueTime(t *testing.T) {
+	m := simulate(t, sixHourly, notices(false, 30*day, day))
+	m.fails = func(now time.Time) bool { return now.Equal(at(119, 0)) }
+	m.every(at(90, 0), at(119, 0), sixHours)
+	m.use(daily)
+	m.every(at(120, 0), at(130, 0), 24*time.Hour)
+	m.expect(
+		"90d 30d due 120d",
+		"119d 1d due 120d FAILED",
+		"120d 1d due 121d requoted",
+		"121d act",
 	)
 }
 

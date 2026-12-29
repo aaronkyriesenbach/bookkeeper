@@ -86,7 +86,7 @@ func Delivered(c State, step Step, now time.Time) State {
 	}
 	floor := c.Terms.Notices.Floor()
 	kept := slices.DeleteFunc(slices.Clone(c.Deliveries), func(delivery Delivery) bool {
-		return delivery.Entry == step.Entry || step.Expired && delivery.Entry.owedAgainAfterExpiry(floor)
+		return delivery.Entry == step.Entry || step.Expired && delivery.Entry.isFloorNotice(floor)
 	})
 	c.Deliveries = append(kept, Delivery{Entry: step.Entry, At: now})
 	if !step.Due.IsZero() && (c.Due.IsZero() || step.Requoted) {
@@ -141,30 +141,27 @@ func (c State) nextStep(now time.Time, s *schedule.Schedule) Step {
 	switch {
 	case first:
 		due = s.RoundUp(now.Add(time.Duration(period)))
-	case expired:
-		due = s.RoundUp(now.Add(time.Duration(floor)))
 	case s != nil:
 		due = s.RoundUp(c.Due)
 	}
+	floorNoticeLate := !first && now.After(due.Add(-time.Duration(floor))) && !c.floorNoticeDeliveredInTime(due)
+	owesFloorNotice := expired || floorNoticeLate
+	if owesFloorNotice {
+		due = s.RoundUp(now.Add(time.Duration(floor)))
+	}
 	requoted := !first && (!due.Equal(c.Due) || s != nil && c.ExpectedRun.IsZero())
 
-	delivered := c.Deliveries
-	if expired {
-		delivered = slices.DeleteFunc(slices.Clone(delivered), func(delivery Delivery) bool {
-			return delivery.Entry.owedAgainAfterExpiry(floor)
-		})
-	}
 	entry, isDue := mostUrgentDueEntry(c.Terms.Notices, due, now, s)
 	switch {
-	case expired:
+	case owesFloorNotice:
 		if !isDue || !entry.Final {
 			entry = Entry{Before: floor}
 		}
-	case isDue && entry.moreUrgentThanAll(delivered):
+	case isDue && entry.moreUrgentThanAll(c.Deliveries):
 	case first:
 		entry = Entry{Before: period}
 	case requoted:
-		entry = mostUrgentDelivered(delivered)
+		entry = mostUrgentDelivered(c.Deliveries)
 	case !now.Before(due) && c.lastEntryDeliveredBefore(now):
 		return Step{Kind: StepAct, Due: due}
 	default:
@@ -206,6 +203,14 @@ func mostUrgentDueEntry(notices config.Notices, due, now time.Time, s *schedule.
 	return Entry{}, false
 }
 
+func (c State) floorNoticeDeliveredInTime(due time.Time) bool {
+	floor := c.Terms.Notices.Floor()
+	latest := due.Add(-time.Duration(floor))
+	return slices.ContainsFunc(c.Deliveries, func(delivery Delivery) bool {
+		return delivery.Entry.isFloorNotice(floor) && !delivery.At.After(latest)
+	})
+}
+
 func (c State) lastEntryDeliveredBefore(now time.Time) bool {
 	last := Entry{Final: true}
 	if !c.Terms.Notices.Final {
@@ -227,7 +232,7 @@ func (e Entry) moreUrgentThanAll(deliveries []Delivery) bool {
 	return !slices.ContainsFunc(deliveries, func(delivery Delivery) bool { return !e.moreUrgentThan(delivery.Entry) })
 }
 
-func (e Entry) owedAgainAfterExpiry(floor config.Duration) bool {
+func (e Entry) isFloorNotice(floor config.Duration) bool {
 	return e.Final || e.Before == floor
 }
 
