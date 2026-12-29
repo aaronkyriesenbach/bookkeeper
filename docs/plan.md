@@ -78,11 +78,12 @@ type Forge interface {
 `countdown` is the core and has no I/O:
 
 ```go
-func Plan(c Countdown, now RunTime, s Schedule) (Countdown, Step)
-func Delivered(c Countdown, step Step, now RunTime, s Schedule) Countdown
+func Plan(c State, current Terms, now time.Time, s *schedule.Schedule) (State, Step)
+func Delivered(c State, step Step, now time.Time) State
+func Held(c State, now time.Time, s *schedule.Schedule) (State, Step)
 ```
 
-`Step` is one of nothing, send notice, or act. State only advances on `Delivered`.
+`Step` is one of nothing, send notice, announce queued, or act. Deliveries only advance on `Delivered`; the state `Plan` returns is always saved.
 
 ## State
 
@@ -152,7 +153,7 @@ Each milestone ends with a tagged release. Each work item is one reviewable PR.
 
 ### 0. Checks against real GitHub
 
-Run before writing the adapter, because a "no" changes the design. Use a disposable repository on a personal account and on an organization.
+Run before writing the adapter's delete and archive calls, because a "no" changes the design. Use a disposable repository on a personal account and on an organization.
 
 | Check | If it fails |
 | --- | --- |
