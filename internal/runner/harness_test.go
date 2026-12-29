@@ -109,6 +109,12 @@ type harness struct {
 
 func newHarness(t *testing.T, expression string, accounts ...string) *harness {
 	t.Helper()
+	return newHarnessWith(t, expression, "", accounts...)
+}
+
+func newHarnessWith(t *testing.T, expression, extra string, accounts ...string) *harness {
+	t.Helper()
+	t.Parallel()
 	if len(accounts) == 0 {
 		accounts = []string{"alice"}
 	}
@@ -123,7 +129,7 @@ schedule: %q
 stateFile: %q
 forge: {type: github, accounts: [%s]}
 apprise: {url: %q, key: bookkeeper}
-`, expression, filepath.Join(t.TempDir(), "state.db"), strings.Join(listed, ", "), server.server.URL))
+%s`, expression, filepath.Join(t.TempDir(), "state.db"), strings.Join(listed, ", "), server.server.URL, extra))
 	if err != nil {
 		t.Fatal(err)
 	}

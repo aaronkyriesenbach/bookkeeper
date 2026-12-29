@@ -3,6 +3,7 @@ package schedule
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
 	"strings"
 	"time"
@@ -10,12 +11,17 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-const StartTolerance = 10 * time.Minute
+const (
+	StartTolerance      = 10 * time.Minute
+	EarlyStartTolerance = time.Minute
+)
 
 const (
 	searchDays         = 3660
 	starBit     uint64 = 1 << 63
 	offsetProbe        = 12 * time.Hour
+	hourMask    uint64 = 1<<24 - 1
+	minuteMask  uint64 = 1<<60 - 1
 )
 
 type Schedule struct {
@@ -58,6 +64,9 @@ func Parse(expression string, location *time.Location) (*Schedule, error) {
 
 func (s *Schedule) RunTime(start time.Time) time.Time {
 	if run, ok := s.LastAtOrBefore(start); ok && start.Sub(run) <= StartTolerance {
+		return run
+	}
+	if run, ok := s.Next(start); ok && run.Sub(start) <= EarlyStartTolerance {
 		return run
 	}
 	return start.Truncate(time.Second)
@@ -118,15 +127,10 @@ func (s *Schedule) runsOn(calendarDay time.Time) []time.Time {
 	}
 	offsets := s.offsetsAround(calendarDay)
 	runs := []time.Time{}
-	for hour := range 24 {
-		if !contains(s.hours, hour) {
-			continue
-		}
-		for minute := range 60 {
-			if !contains(s.minutes, minute) {
-				continue
-			}
-			wallClock := calendarDay.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
+	for hours := s.hours & hourMask; hours != 0; hours &= hours - 1 {
+		hour := time.Duration(bits.TrailingZeros64(hours)) * time.Hour
+		for minutes := s.minutes & minuteMask; minutes != 0; minutes &= minutes - 1 {
+			wallClock := calendarDay.Add(hour + time.Duration(bits.TrailingZeros64(minutes))*time.Minute)
 			for _, offset := range offsets {
 				if run := wallClock.Add(-offset); s.offsetAt(run) == offset {
 					runs = append(runs, run.In(s.location))

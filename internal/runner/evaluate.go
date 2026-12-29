@@ -97,6 +97,7 @@ func (p *pass) inspect(ctx context.Context, listed *listing, repository forge.Re
 			Message:        fmt.Sprintf("could not be read, so nothing in it was judged: %v", err),
 		})
 	}
+	p.readable[repository.ID] = true
 	return snapshot, true, nil
 }
 

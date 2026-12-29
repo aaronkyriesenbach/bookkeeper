@@ -83,7 +83,6 @@ func compareBools(a, b bool) int {
 func (p *pass) act(ctx context.Context) error {
 	slices.SortFunc(p.candidates, compareCandidates)
 	attempts := 0
-	var latest *view
 	deleted := map[forge.RepositoryID]bool{}
 	for _, next := range p.candidates {
 		if err := ctx.Err(); err != nil {
@@ -113,18 +112,14 @@ func (p *pass) act(ctx context.Context) error {
 				"repository", fullName(next.repository), "branch", next.item.Branch)
 			continue
 		}
-		if latest == nil || latest.repository().ID != next.item.Repository || next.item.Branch == "" {
-			reread, ok, err := p.read(ctx, next.listing, next.repository)
-			if err != nil {
-				return err
-			}
-			latest = nil
-			if !ok {
-				continue
-			}
-			latest = &reread
+		latest, ok, err := p.read(ctx, next.listing, next.repository)
+		if err != nil {
+			return err
 		}
-		attempted, succeeded, err := p.recheckAndPerform(ctx, *latest, next.item)
+		if !ok {
+			continue
+		}
+		attempted, succeeded, err := p.recheckAndPerform(ctx, latest, next.item)
 		if err != nil {
 			return err
 		}
@@ -132,9 +127,6 @@ func (p *pass) act(ctx context.Context) error {
 			continue
 		}
 		attempts++
-		if !succeeded || next.item.Branch == "" {
-			latest = nil
-		}
 		if succeeded && next.item.Branch == "" && next.state.Terms.Action == config.ActionDelete {
 			deleted[next.item.Repository] = true
 		}
@@ -188,7 +180,16 @@ func (p *pass) perform(
 		result = store.ResultTipMoved
 		log.Info("not done: the branch moved since it was evaluated")
 	case failure != nil:
-		result = store.ResultFailed
+		done, checkFailure := happened(ctx, latest.listing.forge, repository, item, action)
+		switch {
+		case checkFailure != nil:
+			unknown := fmt.Errorf("%w; whether it happened is not yet known: %w", failure, checkFailure)
+			return false, p.reportFailedAction(record, unknown)
+		case done:
+			log.Warn("action completed although the forge answered with an error", "error", failure.Error())
+		default:
+			result = store.ResultFailed
+		}
 	default:
 		log.Info("action completed")
 	}
@@ -198,15 +199,52 @@ func (p *pass) perform(
 	if result != store.ResultFailed {
 		return result == store.ResultDone, nil
 	}
+	return false, p.reportFailedAction(record, failure)
+}
+
+func (p *pass) reportFailedAction(record store.Action, failure error) error {
 	sha := ""
 	if record.Tip != "" {
 		sha = " (at " + record.Tip + ")"
 	}
-	return false, p.report(store.Problem{
-		Key:            store.ProblemKey{Kind: store.ProblemAction, Item: item},
+	return p.report(store.Problem{
+		Key:            store.ProblemKey{Kind: store.ProblemAction, Item: record.Item},
 		RepositoryName: record.RepositoryName,
-		Message:        fmt.Sprintf("could not %s %s%s: %v", action, describe(item), sha, failure),
+		Message:        fmt.Sprintf("could not %s %s%s: %v", record.Action, describe(record.Item), sha, failure),
 	})
+}
+
+func happened(
+	ctx context.Context,
+	target forge.Forge,
+	repository forge.Repository,
+	item store.Item,
+	action config.Action,
+) (bool, error) {
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), actionTimeout)
+	defer cancel()
+	if item.Branch != "" {
+		snapshot, err := target.Inspect(bounded, repository)
+		if err == nil && snapshot.Repository.ID != repository.ID {
+			err = errors.New("the answer describes a different repository")
+		}
+		if err != nil {
+			return false, err
+		}
+		return !slices.ContainsFunc(snapshot.Branches, func(branch forge.Branch) bool { return branch.Name == item.Branch }), nil
+	}
+	repositories, err := target.Repositories(bounded)
+	if err != nil {
+		return false, err
+	}
+	index := slices.IndexFunc(repositories, func(listed forge.Repository) bool { return listed.ID == repository.ID })
+	switch {
+	case index >= 0:
+		return action == config.ActionArchive && repositories[index].Archived, nil
+	case action == config.ActionDelete:
+		return true, nil
+	}
+	return false, errors.New("the repository is no longer listed")
 }
 
 func mutate(

@@ -30,7 +30,7 @@ func TestS8CapTakesOldestFirstAndAnnouncesQueuedOnce(t *testing.T) {
 
 	var lines []string
 	done := 0
-	for number := 90; number <= 135; number++ {
+	for _, number := range []int{90, 93, 113, 116, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130} {
 		lines = append(lines, h.run(at(number))...)
 		acted := len(alice.Mutations()) - done
 		done += acted

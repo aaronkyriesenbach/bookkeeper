@@ -65,7 +65,9 @@ func (p *pass) resolved(key store.ProblemKey) (bool, error) {
 	switch key.Kind {
 	case store.ProblemAccount:
 		return p.listings[strings.ToLower(key.Account)] != nil || !p.configured(key.Account), nil
-	case store.ProblemInspect, store.ProblemRepositoryFile, store.ProblemExpired:
+	case store.ProblemInspect:
+		return p.readable[key.Item.Repository] || p.vanished(key.Item.Repository), nil
+	case store.ProblemRepositoryFile, store.ProblemExpired:
 		return p.inspected[key.Item.Repository] || p.vanished(key.Item.Repository), nil
 	case store.ProblemAction:
 		_, counting, err := p.state.Countdown(key.Item)

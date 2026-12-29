@@ -78,7 +78,9 @@ func TestRunTime(t *testing.T) {
 		{"2026-01-01T06:10:00Z", "2026-01-01T06:00:00Z"},
 		{"2026-01-01T06:10:00.000000001Z", "2026-01-01T06:10:00Z"},
 		{"2026-01-01T06:11:00Z", "2026-01-01T06:11:00Z"},
-		{"2026-01-01T05:59:59.9Z", "2026-01-01T05:59:59Z"},
+		{"2026-01-01T05:59:59.9Z", "2026-01-01T06:00:00Z"},
+		{"2026-01-01T05:59:00Z", "2026-01-01T06:00:00Z"},
+		{"2026-01-01T05:58:59.999999999Z", "2026-01-01T05:58:59Z"},
 		{"2026-01-01T03:00:00Z", "2026-01-01T03:00:00Z"},
 	}
 	for _, test := range cases {
@@ -290,42 +292,45 @@ func TestMatchesWallClockAroundOffsetChanges(t *testing.T) {
 		"30 0 * * *", "0 23 * * *", "0 0 * * 0", "0 12 1,15 * 1", "*/20 1,2 * * *",
 	}
 	for _, zone := range zones {
-		location := loadZone(t, zone)
-		transitions := offsetTransitions(location, instant(t, "2011-01-01T00:00:00Z"), instant(t, "2012-01-15T00:00:00Z"))
-		if len(transitions) == 0 {
-			t.Fatalf("no transitions found in %s", zone)
-		}
-		for _, expression := range expressions {
-			s := parse(t, expression, location)
-			matches := wallClockMatcher(t, expression, location)
-			for _, transition := range transitions {
-				from := transition.Add(-72 * time.Hour)
-				to := transition.Add(96 * time.Hour)
-				previous := time.Time{}
-				for minute := from; minute.Before(to); minute = minute.Add(time.Minute) {
-					if !matches(minute) {
-						continue
-					}
-					if !previous.IsZero() {
-						next, ok := s.Next(previous)
-						if !ok || !next.Equal(minute) {
-							t.Fatalf("%s %q: Next(%s) = %s, want %s", zone, expression, previous.In(location), next.In(location), minute.In(location))
+		t.Run(zone, func(t *testing.T) {
+			t.Parallel()
+			location := loadZone(t, zone)
+			transitions := offsetTransitions(location, instant(t, "2011-01-01T00:00:00Z"), instant(t, "2012-01-15T00:00:00Z"))
+			if len(transitions) == 0 {
+				t.Fatal("no transitions found")
+			}
+			for _, expression := range expressions {
+				s := parse(t, expression, location)
+				matches := wallClockMatcher(t, expression, location)
+				for _, transition := range transitions {
+					from := transition.Add(-72 * time.Hour)
+					to := transition.Add(96 * time.Hour)
+					previous := time.Time{}
+					for minute := from; minute.Before(to); minute = minute.Add(time.Minute) {
+						if !matches(minute) {
+							continue
 						}
-						if got := s.RoundUp(previous.Add(time.Nanosecond)); !got.Equal(minute) {
-							t.Fatalf("%s %q: RoundUp after %s = %s, want %s", zone, expression, previous.In(location), got, minute.In(location))
+						if !previous.IsZero() {
+							next, ok := s.Next(previous)
+							if !ok || !next.Equal(minute) {
+								t.Fatalf("%q: Next(%s) = %s, want %s", expression, previous.In(location), next.In(location), minute.In(location))
+							}
+							if got := s.RoundUp(previous.Add(time.Nanosecond)); !got.Equal(minute) {
+								t.Fatalf("%q: RoundUp after %s = %s, want %s", expression, previous.In(location), got, minute.In(location))
+							}
+							last, ok := s.LastAtOrBefore(minute.Add(-time.Nanosecond))
+							if !ok || !last.Equal(previous) {
+								t.Fatalf("%q: LastAtOrBefore(before %s) = %s, want %s", expression, minute.In(location), last.In(location), previous.In(location))
+							}
 						}
-						last, ok := s.LastAtOrBefore(minute.Add(-time.Nanosecond))
-						if !ok || !last.Equal(previous) {
-							t.Fatalf("%s %q: LastAtOrBefore(before %s) = %s, want %s", zone, expression, minute.In(location), last.In(location), previous.In(location))
+						if got := s.RoundUp(minute); !got.Equal(minute) {
+							t.Fatalf("%q: RoundUp(%s) = %s, not idempotent", expression, minute.In(location), got.In(location))
 						}
+						previous = minute
 					}
-					if got := s.RoundUp(minute); !got.Equal(minute) {
-						t.Fatalf("%s %q: RoundUp(%s) = %s, not idempotent", zone, expression, minute.In(location), got.In(location))
-					}
-					previous = minute
 				}
 			}
-		}
+		})
 	}
 }
 

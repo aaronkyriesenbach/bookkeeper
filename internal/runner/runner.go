@@ -48,6 +48,7 @@ type pass struct {
 	state      *store.Store
 	now        time.Time
 	listings   map[string]*listing
+	readable   map[forge.RepositoryID]bool
 	inspected  map[forge.RepositoryID]bool
 	current    map[store.ProblemKey]bool
 	failed     bool
@@ -73,6 +74,7 @@ func (r Runner) Run(ctx context.Context) (result Result, err error) {
 		state:     state,
 		now:       r.Schedule.RunTime(r.Now()),
 		listings:  map[string]*listing{},
+		readable:  map[forge.RepositoryID]bool{},
 		inspected: map[forge.RepositoryID]bool{},
 		current:   map[store.ProblemKey]bool{},
 	}
