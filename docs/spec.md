@@ -245,16 +245,17 @@ A CronJob on cluster0 through `catalyst`: state on an iSCSI volume (the image ru
 3. Countdowns and branch deletion.
 4. Repository archive and delete, and `serve` mode.
 
-An action that the running version cannot perform behaves as `notify`, so no release promises an action it cannot take. When a release adds the action, rule 8 starts a fresh countdown.
+An action that the running version cannot perform, or that the app has not been granted permission for, behaves as `notify`, so bookkeeper never promises an action it cannot take. Deleting branches needs Contents write; archiving and deleting repositories need Administration write. When the action becomes possible, rule 8 starts a fresh countdown.
 
 ## To verify in milestone 1
 
-- Whether the app can see a fork's open and merged pull requests against upstream, and read the upstream's repository file.
-- Whether an app installation can delete branches with a compare-and-swap (`updateRefs` with `beforeOid`).
 - Whether an app installed on a user account can delete that user's repositories.
-- How classic protection and rulesets appear to an app without administration access.
+- Whether the app can see a fork's open pull request against upstream. It can see closed and merged ones.
 
 Answered:
+
+- A read-only installation sees classic protection and, on public repositories, rulesets.
+- An installation with Contents write deletes branches with `updateRefs` and `beforeOid`, including ones containing workflow files. A moved or missing ref fails with a generic error. GitHub refuses protected and default branches.
 
 - The repository activity API returns nothing older than about early 2023, so head commits and first seen cover older history.
 - Apprise 2.0.2 returns `200` on success, `424` when any service fails or no tag matches, `404` for an unknown key and `400` for a missing tag on a locked server.
