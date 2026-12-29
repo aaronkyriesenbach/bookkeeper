@@ -25,12 +25,12 @@ Find stale branches and repositories on a git forge, send notices through Appris
 | Floor | The shortest duration in `notices`. The least warning any action gets. |
 | Due time | The earliest time the action can happen. |
 | Final notice | The notice sent on the last run before the action. |
-| Run time | The scheduled time of a run if it started within 10 minutes after one, otherwise its start time. |
+| Run time | The scheduled time of a run if it started within 10 minutes after or 1 minute before one, otherwise its start time. |
 
 ## Activity
 
 - Branch: the newest of a human push, a human-authored head commit, or branch creation by a human.
-- Repository: the newest of the activity of any of its branches, a human issue or pull request timeline event, or repository creation by a human.
+- Repository: the newest of the activity of any of its branches, a human push to or deletion of a branch that no longer exists, a human issue or pull request timeline event (including a fork's pull requests against its upstream), or repository creation by a human. A creator the forge does not name counts as human.
 - A head commit counts from its author date. A commit whose author matches no account counts as human. Dates in the future count as now.
 - If no human activity can be established, the clock starts when bookkeeper first sees the item.
 - Bots are accounts the forge marks as bots, plus `ignoredActors` (logins, case-insensitive).
@@ -108,7 +108,8 @@ An action held back by `maxActionsPerRun` happens later than the quoted time.
 
 These are not configurable.
 
-- Never delete a default or protected branch. Protected covers classic branch protection and any active ruleset that blocks deletion.
+- Never delete a default or protected branch. Protected covers classic branch protection and any active ruleset that blocks deletion. GitHub does not enforce rulesets on private repositories of free plans, and says so; only classic protection counts there.
+- A branch that shares no history with the default branch is not contained in it.
 - Never delete a branch that is the head or base of an open pull request, including an upstream one.
 - Fail closed: if any read needed to judge an item fails or is incomplete, take no action on it. A failed lookup never means "none".
 - Re-check activity and eligibility immediately before acting.
@@ -233,7 +234,7 @@ branches:
 
 ## Deployment
 
-A CronJob on cluster0 through `catalyst`: state on an iSCSI volume, secrets through External Secrets, `bookkeeper` added to `appriseNotifiers`, `concurrencyPolicy: Forbid`, and `schedule` and `timezone` set to match the CronJob.
+A CronJob on cluster0 through `catalyst`: state on an iSCSI volume (the image runs as UID 65532, so set `fsGroup: 65532`), secrets through External Secrets, `bookkeeper` added to `appriseNotifiers`, `concurrencyPolicy: Forbid`, and `schedule` and `timezone` set to match the CronJob.
 
 ## Milestones
 
