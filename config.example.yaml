@@ -1,0 +1,45 @@
+---
+dryRun: true
+schedule: "0 */6 * * *"
+timezone: UTC
+maxActionsPerRun: 20
+stateFile: /data/bookkeeper.db
+
+forge:
+  type: github
+  accounts:
+    - name: your-username
+      appId: 123456
+      privateKeyFile: /secrets/your-username.pem
+    - name: your-org
+      appId: 234567
+      privateKeyFile: /secrets/your-org.pem
+
+apprise:
+  url: http://apprise.apprise.svc:8000
+  key: bookkeeper
+  tag: info
+  maxBodyLength: 8000
+
+ignoredActors: []
+
+branches:
+  staleAfter: 90d
+  notices: [30d, 7d, 1d, final]
+  action: delete
+  includeUnmerged: false
+  ignore:
+    - "release/*"
+
+repositories:
+  staleAfter: 365d
+  notices: [30d, 7d, 1d, final]
+  action: archive
+  blockOnOpenPRs: true
+  includeArchived: false
+
+rules:
+  - match:
+      fork: true
+    branches:
+      staleAfter: 180d

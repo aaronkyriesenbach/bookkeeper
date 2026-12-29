@@ -24,6 +24,14 @@ func (n Notices) Floor() Duration {
 	return slices.Min(n.Durations)
 }
 
+func (n Notices) clone() Notices {
+	return Notices{Durations: slices.Clone(n.Durations), Final: n.Final}
+}
+
+func validGlob(pattern string) bool {
+	return pattern != "" && doublestar.ValidatePattern(pattern)
+}
+
 func MatchGlob(pattern, name string) bool {
 	matched, err := doublestar.Match(pattern, name)
 	return err == nil && matched
