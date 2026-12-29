@@ -12,7 +12,7 @@ Implements [spec.md](spec.md). Where they disagree, the spec wins.
 | Overdue backlog after downtime or dry run | Quoted times expire | S4, S5 |
 | Weak repository activity | Includes every branch head; reads fail closed | P2, S6 |
 | Partial or truncated delivery | One destination, only `200`, split digests | N1-N3 |
-| Late notice, then quick action | Expired times get fresh floor warning | S3, S4 |
+| Late notice, then quick action | A late floor notice moves the action back | S3, S4 |
 | Cap broke quoted times | Oldest first, announced as queued | S8 |
 | Errors had no destination | Log, digest, exit code | R3 |
 | Audit trail was only in pod logs | Actions table, written before acting | R4 |
@@ -119,7 +119,7 @@ Written first, as table tests and multi-run simulations with a fake clock and fa
 | --- | --- |
 | S1 | A stale branch has an open PR for a year, then the PR closes: full notice period starts |
 | S2 | Six-hourly schedule, default notices: days 90, 113, 119, final, delete on day 120 |
-| S3 | Floor notice fails once: retried, due time unchanged. After expiry, a failed floor notice: no action until it is delivered |
+| S3 | Floor notice fails once: retried, due time moves to a full floor later, never less warning than the floor. No action until it is delivered |
 | S4 | With a schedule, two months without a successful evaluation (stopped runs, `dryRun`, failed listing, bad repository file): no action until floor notice and final are sent again |
 | S5 | A missed run that does not delay the last entry, with runs no further apart than the floor: due time unchanged. A missed `final` run moves it one run. A missed due run on a weekly schedule expires it |
 | S6 | PR lookup fails: no action, countdown kept |

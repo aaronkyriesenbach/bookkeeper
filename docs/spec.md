@@ -60,13 +60,14 @@ active -> stale -> notices -> final notice -> acted
 
 1. When an eligible item is stale, bookkeeper sends the first notice. The countdown starts when that notice is delivered, with a due time of `run time + notice period`. A notice counts as delivered at the run time of the run that sent it.
 2. Each `notices` entry is sent once. If several are due in one run, only the most urgent is sent.
-3. The action runs at or after the due time, and only if the last entry was delivered in an earlier run. The last entry is `final` if configured, otherwise the shortest duration, whatever the list order. With `schedule` set, if the last entry goes out at or after the due time, the due time moves to the next run.
-4. A quoted time **expires**. With `schedule` set, if the action has not happened within the floor after the run it was expected on, the floor and final notices are owed again. The due time becomes `run time + floor`, and the most urgent entry due against it is sent. The new due time counts only once that notice is delivered. The expected run is the due time, or the next run after one that held the item back under `maxActionsPerRun`. This covers outages, failed reads, failing actions and dry runs.
-5. A failed delivery is retried. A due time that moves is announced.
-6. Old items found on the first run get the full notice period.
-7. A countdown records its action, `staleAfter` and `notices`. Changing any of them restarts it. Changing `schedule` only moves the due time later, to a scheduled run, and announces it.
-8. `notices: []` acts as soon as the item is eligible and stale. This is the only way to act without notice.
-9. A `notify` action sends one notice when the item becomes stale.
+3. The action runs at or after the due time, and only if the last entry was delivered in an earlier run. The last entry is `final` if configured, otherwise the shortest duration, whatever the list order. With `schedule` set, if `final` goes out at or after the due time and rule 4 does not apply, the due time moves to the next run.
+4. The **floor notice** is the shortest duration entry, or a `final` sent in its place. It must be delivered at least the floor before the due time. If it would arrive later than that, the due time moves to `run time + floor` and the floor notice is sent. The new due time counts only once that notice is delivered.
+5. A quoted time **expires**. With `schedule` set, if the action has not happened within the floor after the run it was expected on, the floor and final notices are owed again, so rule 4 applies. The expected run is the due time, or the next run after one that held the item back under `maxActionsPerRun`. This covers outages, failed reads, failing actions and dry runs.
+6. A failed delivery is retried. A due time that moves is announced.
+7. Old items found on the first run get the full notice period.
+8. A countdown records its action, `staleAfter` and `notices`. Changing any of them restarts it. Changing `schedule` only moves the due time later, to a scheduled run, and announces it.
+9. `notices: []` acts as soon as the item is eligible and stale. This is the only way to act without notice.
+10. A `notify` action sends one notice when the item becomes stale.
 
 A non-empty `notices` list needs at least one duration and has no duplicates. `final` is optional.
 
@@ -228,6 +229,7 @@ branches:
 - Both take `--config`.
 - `schedule` is required for `serve` and optional for `run`. If set for a scheduled job, it should match the job's own schedule. A mismatch can make quoted times wrong, or stop actions by expiring them if runs are much rarer than declared, but never removes the floor or the final notice.
 - Running less often than daily collapses the closer notices.
+- Without `schedule`, the run after `final` may be only moments later, for example a manual second run.
 - State is SQLite on a persistent volume. Losing it restarts all countdowns.
 - State identifies items by the forge's repository ID and the branch name, so renaming or transferring a repository keeps its countdowns.
 - Single instance only.
@@ -243,7 +245,7 @@ A CronJob on cluster0 through `catalyst`: state on an iSCSI volume (the image ru
 3. Countdowns and branch deletion.
 4. Repository archive and delete, and `serve` mode.
 
-An action that the running version cannot perform behaves as `notify`, so no release promises an action it cannot take. When a release adds the action, rule 7 starts a fresh countdown.
+An action that the running version cannot perform behaves as `notify`, so no release promises an action it cannot take. When a release adds the action, rule 8 starts a fresh countdown.
 
 ## To verify in milestone 1
 
