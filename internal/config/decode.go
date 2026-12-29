@@ -25,7 +25,7 @@ func decodeStrict[T Config | RepositoryConfig](data []byte, into *T) error {
 	data = bytes.TrimPrefix(data, byteOrderMark)
 	file, err := parser.ParseBytes(data, 0)
 	if err != nil {
-		return err
+		return withoutSource(err)
 	}
 	documents := 0
 	for _, document := range file.Docs {
@@ -43,7 +43,22 @@ func decodeStrict[T Config | RepositoryConfig](data []byte, into *T) error {
 	case documents > 1:
 		return errors.New("only one YAML document is allowed")
 	}
-	return yaml.NewDecoder(bytes.NewReader(data), yaml.Strict()).Decode(into)
+	if err := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict()).Decode(into); err != nil {
+		return withoutSource(err)
+	}
+	return nil
+}
+
+func withoutSource(err error) error {
+	return errors.New(yaml.FormatError(err, false, false))
+}
+
+func messageWithoutPosition(err error) string {
+	var located yaml.Error
+	if errors.As(err, &located) {
+		return located.GetMessage()
+	}
+	return err.Error()
 }
 
 func requireStringKeys(body ast.Node) error {
@@ -85,7 +100,7 @@ func parseDuration(text string) (Duration, error) {
 func (d *Duration) UnmarshalYAML(data []byte) error {
 	var text string
 	if err := yaml.Unmarshal(data, &text); err != nil {
-		return fmt.Errorf("invalid duration: %w", err)
+		return fmt.Errorf("invalid duration: %s", messageWithoutPosition(err))
 	}
 	parsed, err := parseDuration(text)
 	if err != nil {
@@ -98,7 +113,7 @@ func (d *Duration) UnmarshalYAML(data []byte) error {
 func (n *Notices) UnmarshalYAML(data []byte) error {
 	var entries []string
 	if err := yaml.Unmarshal(data, &entries); err != nil {
-		return fmt.Errorf("invalid notices: %w", err)
+		return fmt.Errorf("invalid notices: %s", messageWithoutPosition(err))
 	}
 	var parsed Notices
 	for _, entry := range entries {
