@@ -21,6 +21,7 @@
             pkgs.go_1_26
             pkgs.golangci-lint
             pkgs.govulncheck
+            pkgs.lefthook
             pkgs.yamllint
           ];
         };
