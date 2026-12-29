@@ -1,0 +1,254 @@
+package runner
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aaronkyriesenbach/bookkeeper/internal/config"
+	"github.com/aaronkyriesenbach/bookkeeper/internal/countdown"
+	"github.com/aaronkyriesenbach/bookkeeper/internal/forge"
+	"github.com/aaronkyriesenbach/bookkeeper/internal/store"
+)
+
+const actionTimeout = 2 * time.Minute
+
+type candidate struct {
+	listing      *listing
+	repository   forge.Repository
+	item         store.Item
+	state        countdown.State
+	failedBefore bool
+	tip          string
+}
+
+type pendingQueued struct {
+	item           store.Item
+	repositoryName string
+	state          countdown.State
+	step           countdown.Step
+}
+
+func (p *pass) listed(account Account) *listing {
+	return p.listings[strings.ToLower(account.Name)]
+}
+
+func (p *pass) addCandidate(
+	listed *listing,
+	repository forge.Repository,
+	inspected view,
+	item store.Item,
+	state countdown.State,
+) error {
+	last, attempted, err := p.state.LastActionResult(item)
+	if err != nil {
+		return err
+	}
+	branch, _ := inspected.branch(item.Branch)
+	p.candidates = append(p.candidates, candidate{
+		listing:      listed,
+		repository:   repository,
+		item:         item,
+		state:        state,
+		failedBefore: attempted && last != store.ResultDone,
+		tip:          branch.Tip,
+	})
+	return nil
+}
+
+func compareCandidates(a, b candidate) int {
+	return cmp.Or(
+		compareBools(a.failedBefore, b.failedBefore),
+		a.state.Due.Compare(b.state.Due),
+		compareBools(a.item.Branch == "", b.item.Branch == ""),
+		strings.Compare(fullName(a.repository), fullName(b.repository)),
+		strings.Compare(a.item.Branch, b.item.Branch),
+	)
+}
+
+func compareBools(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
+}
+
+func (p *pass) act(ctx context.Context) error {
+	slices.SortFunc(p.candidates, compareCandidates)
+	attempts := 0
+	var latest *view
+	deleted := map[forge.RepositoryID]bool{}
+	for _, next := range p.candidates {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("run interrupted: %w", err)
+		}
+		if deleted[next.item.Repository] {
+			continue
+		}
+		if attempts >= p.Config.MaxActionsPerRun {
+			if err := p.hold(next); err != nil {
+				return err
+			}
+			continue
+		}
+		if p.Config.DryRun {
+			attempts++
+			p.Log.Info("dry run: would act", "repository", fullName(next.repository), "branch", next.item.Branch,
+				"action", string(next.state.Terms.Action), "sha", next.tip)
+			continue
+		}
+		unresolved, err := p.unresolved(next.item)
+		if err != nil {
+			return err
+		}
+		if unresolved {
+			p.Log.Warn("not acting while an earlier action has no known outcome",
+				"repository", fullName(next.repository), "branch", next.item.Branch)
+			continue
+		}
+		if latest == nil || latest.repository().ID != next.item.Repository || next.item.Branch == "" {
+			reread, ok, err := p.read(ctx, next.listing, next.repository)
+			if err != nil {
+				return err
+			}
+			latest = nil
+			if !ok {
+				continue
+			}
+			latest = &reread
+		}
+		attempted, succeeded, err := p.recheckAndPerform(ctx, *latest, next.item)
+		if err != nil {
+			return err
+		}
+		if !attempted {
+			continue
+		}
+		attempts++
+		if !succeeded || next.item.Branch == "" {
+			latest = nil
+		}
+		if succeeded && next.item.Branch == "" && next.state.Terms.Action == config.ActionDelete {
+			deleted[next.item.Repository] = true
+		}
+	}
+	return nil
+}
+
+func (p *pass) recheckAndPerform(ctx context.Context, latest view, item store.Item) (attempted, succeeded bool, err error) {
+	branch, found := latest.branch(item.Branch)
+	if item.Branch != "" && !found {
+		return false, false, p.state.ForgetItem(item)
+	}
+	state, step, err := p.evaluate(latest, item)
+	if err != nil || step.Kind != countdown.StepAct {
+		return false, false, err
+	}
+	succeeded, err = p.perform(ctx, latest, item, branch, state.Terms.Action)
+	return true, succeeded, err
+}
+
+func (p *pass) perform(
+	ctx context.Context,
+	latest view,
+	item store.Item,
+	branch forge.Branch,
+	action config.Action,
+) (bool, error) {
+	repository := latest.repository()
+	record := store.Action{
+		Account:        latest.listing.account,
+		Item:           item,
+		RepositoryName: fullName(repository),
+		Action:         action,
+		Tip:            branch.Tip,
+		Started:        p.Now(),
+	}
+	var err error
+	if record.ID, err = p.state.StartAction(record); err != nil {
+		return false, err
+	}
+	log := p.Log.With("repository", record.RepositoryName, "branch", item.Branch, "action", string(action), "sha", record.Tip)
+	log.Info("attempting action")
+
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), actionTimeout)
+	defer cancel()
+	failure := mutate(bounded, latest.listing.forge, repository, branch, item, action)
+
+	result := store.ResultDone
+	switch {
+	case errors.Is(failure, forge.ErrTipMoved):
+		result = store.ResultTipMoved
+		log.Info("not done: the branch moved since it was evaluated")
+	case failure != nil:
+		result = store.ResultFailed
+	default:
+		log.Info("action completed")
+	}
+	if err := p.state.FinishAction(record, result, p.Now()); err != nil {
+		return false, err
+	}
+	if result != store.ResultFailed {
+		return result == store.ResultDone, nil
+	}
+	sha := ""
+	if record.Tip != "" {
+		sha = " (at " + record.Tip + ")"
+	}
+	return false, p.report(store.Problem{
+		Key:            store.ProblemKey{Kind: store.ProblemAction, Item: item},
+		RepositoryName: record.RepositoryName,
+		Message:        fmt.Sprintf("could not %s %s%s: %v", action, describe(item), sha, failure),
+	})
+}
+
+func mutate(
+	ctx context.Context,
+	target forge.Forge,
+	repository forge.Repository,
+	branch forge.Branch,
+	item store.Item,
+	action config.Action,
+) error {
+	switch {
+	case item.Branch != "" && action == config.ActionDelete && branch.Name == item.Branch && branch.Tip != "":
+		return target.DeleteBranch(ctx, repository, branch)
+	case item.Branch == "" && action == config.ActionArchive:
+		return target.ArchiveRepository(ctx, repository)
+	case item.Branch == "" && action == config.ActionDelete:
+		return target.DeleteRepository(ctx, repository)
+	}
+	return fmt.Errorf("refusing to %s %s", action, describe(item))
+}
+
+func (p *pass) hold(next candidate) error {
+	state, step := countdown.Held(next.state, p.now, p.Schedule)
+	name := fullName(next.repository)
+	if p.Config.DryRun {
+		p.Log.Info("dry run: would be queued", "repository", name, "branch", next.item.Branch)
+		return nil
+	}
+	if err := p.saveCountdown(next.item, next.state, state); err != nil {
+		return err
+	}
+	p.Log.Info("held back by maxActionsPerRun", "repository", name, "branch", next.item.Branch)
+	if step.Kind == countdown.StepQueued {
+		p.queued = append(p.queued, pendingQueued{item: next.item, repositoryName: name, state: state, step: step})
+	}
+	return nil
+}
+
+func (p *pass) unresolved(item store.Item) (bool, error) {
+	unfinished, err := p.state.UnfinishedActions()
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(unfinished, func(action store.Action) bool { return action.Item == item }), nil
+}

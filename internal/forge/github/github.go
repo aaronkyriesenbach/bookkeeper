@@ -171,27 +171,13 @@ func (f *Forge) Repositories(ctx context.Context) ([]forge.Repository, error) {
 	}
 	var repositories []forge.Repository
 	for _, entry := range listed {
-		repository, err := f.listedRepository(ctx, entry)
+		repository, err := convertListedRepository(entry)
 		if err != nil {
 			return nil, fmt.Errorf("list repositories: %s: %w", entry.GetFullName(), err)
 		}
 		repositories = append(repositories, repository)
 	}
 	return repositories, nil
-}
-
-func (f *Forge) listedRepository(ctx context.Context, entry *gh.Repository) (forge.Repository, error) {
-	if !entry.GetFork() {
-		return convertRepository(entry)
-	}
-	detail, err := f.getRepository(ctx, entry.GetOwner().GetLogin(), entry.GetName())
-	if err != nil {
-		return forge.Repository{}, err
-	}
-	if detail.GetID() != entry.GetID() {
-		return forge.Repository{}, errors.New("repository was replaced while listing")
-	}
-	return convertRepository(detail)
 }
 
 func (f *Forge) getRepository(ctx context.Context, owner, name string) (*gh.Repository, error) {
@@ -202,7 +188,7 @@ func (f *Forge) getRepository(ctx context.Context, owner, name string) (*gh.Repo
 	return &repository, err
 }
 
-func convertRepository(source *gh.Repository) (forge.Repository, error) {
+func convertListedRepository(source *gh.Repository) (forge.Repository, error) {
 	owner := source.GetOwner().GetLogin()
 	if source.ID == nil || owner == "" || source.GetName() == "" || source.GetDefaultBranch() == "" ||
 		source.CreatedAt == nil || source.Fork == nil || source.Archived == nil {
@@ -231,8 +217,13 @@ func convertRepository(source *gh.Repository) (forge.Repository, error) {
 	default:
 		return forge.Repository{}, fmt.Errorf("unknown owner type %q", kind)
 	}
-	if !repository.Fork {
-		return repository, nil
+	return repository, nil
+}
+
+func convertRepository(source *gh.Repository) (forge.Repository, error) {
+	repository, err := convertListedRepository(source)
+	if err != nil || !repository.Fork {
+		return repository, err
 	}
 	parent := source.GetParent()
 	upstream := forge.Upstream{

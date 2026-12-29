@@ -137,13 +137,63 @@ func TestRepositories(t *testing.T) {
 		},
 		{
 			ID: "2", Owner: "alice", Name: "tool", Visibility: forge.VisibilityPublic, Fork: true,
-			Upstream:      &forge.Upstream{Owner: "bob", Name: "tool", DefaultBranch: "trunk"},
 			DefaultBranch: "main", CreatedAt: day(1),
 			Creator: &forge.Actor{Login: "alice"},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Repositories() = %+v, want %+v", got, want)
+	}
+	if calls := fake.calls(); fake.count("GET /installation/repositories?") != len(calls) {
+		t.Errorf("calls = %v, want only the listing", calls)
+	}
+}
+
+func TestUnreadableForkFailsOnlyItsInspect(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(*fakeGitHub, *fakeRepository)
+	}{
+		{
+			name: "fork detail fails",
+			prepare: func(f *fakeGitHub, _ *fakeRepository) {
+				f.intercept = failing("GET /repos/alice/tool", http.StatusNotFound, "Not Found")
+			},
+		},
+		{
+			name:    "fork without upstream",
+			prepare: func(_ *fakeGitHub, fork *fakeRepository) { fork.repository.Parent = nil },
+		},
+		{
+			name: "upstream cannot be read",
+			prepare: func(f *fakeGitHub, _ *fakeRepository) {
+				f.intercept = failing("GET /repos/bob/tool", http.StatusForbidden, "Forbidden")
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fake := newFakeGitHub(t)
+			own := newRepository(1, "alice/project")
+			upstream := newRepository(9, "bob/tool")
+			fork := newRepository(2, "alice/tool").forkOf(upstream)
+			fake.add(own, fork, upstream)
+			connected := fake.connect(&sleeps{})
+			test.prepare(fake, fork)
+
+			repositories, err := connected.Repositories(context.Background())
+			if err != nil || len(repositories) != 2 {
+				t.Fatalf("Repositories() = %+v, %v; want both repositories", repositories, err)
+			}
+
+			if _, err := connected.Inspect(context.Background(), repositories[0]); err != nil {
+				t.Errorf("Inspect(%s): %v", repositories[0].Name, err)
+			}
+			got, err := connected.Inspect(context.Background(), repositories[1])
+			if err == nil || !reflect.DeepEqual(got, forge.Snapshot{}) {
+				t.Errorf("Inspect(%s) = %+v, %v; want an empty snapshot and an error", repositories[1].Name, got, err)
+			}
+		})
 	}
 }
 
@@ -178,16 +228,6 @@ func TestRepositoriesFailsClosed(t *testing.T) {
 			prepare: func(f *fakeGitHub) {
 				f.intercept = failing("GET /installation/repositories?page=2", http.StatusNotFound, "Not Found")
 			},
-		},
-		{
-			name: "fork detail fails",
-			prepare: func(f *fakeGitHub) {
-				f.intercept = failing("GET /repos/alice/tool", http.StatusNotFound, "Not Found")
-			},
-		},
-		{
-			name:    "fork without upstream",
-			prepare: func(f *fakeGitHub) { f.repositories[1].repository.Parent = nil },
 		},
 		{
 			name:    "unknown visibility",
