@@ -62,22 +62,25 @@ type crossPull struct {
 }
 
 type fakeRepository struct {
-	repository     *gh.Repository
-	branches       []*gh.Branch
-	activity       []*gh.RepositoryActivity
-	pulls          []*gh.PullRequest
-	issues         []*gh.Issue
-	issueComments  []*gh.IssueComment
-	reviewComments []*gh.PullRequestComment
-	issueEvents    []*gh.IssueEvent
-	reviews        map[int][]*gh.PullRequestReview
-	commits        map[string]*gh.RepositoryCommit
-	compare        map[string]string
-	orphans        map[string]bool
-	rules          map[string][]string
-	files          map[string]string
-	fileTypes      map[string]string
-	crossPulls     []crossPull
+	repository           *gh.Repository
+	branches             []*gh.Branch
+	activity             []*gh.RepositoryActivity
+	pulls                []*gh.PullRequest
+	issues               []*gh.Issue
+	issueComments        []*gh.IssueComment
+	reviewComments       []*gh.PullRequestComment
+	issueEvents          []*gh.IssueEvent
+	reviews              map[int][]*gh.PullRequestReview
+	threadEvents         map[int][]*gh.IssueEvent
+	threadComments       map[int][]*gh.IssueComment
+	threadReviewComments map[int][]*gh.PullRequestComment
+	commits              map[string]*gh.RepositoryCommit
+	compare              map[string]string
+	orphans              map[string]bool
+	rules                map[string][]string
+	files                map[string]string
+	fileTypes            map[string]string
+	crossPulls           []crossPull
 }
 
 type fakeGitHub struct {
@@ -290,11 +293,21 @@ func (f *fakeGitHub) serveRepository(w http.ResponseWriter, r *http.Request, rep
 		start, end := f.window(w, r, len(repository.reviewComments))
 		f.encode(w).reviewComments(f, repository.reviewComments[start:end])
 	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "reviews":
-		number, err := strconv.Atoi(rest[1])
-		f.check(err)
-		reviews := repository.reviews[number]
+		reviews := repository.reviews[f.number(rest[1])]
 		start, end := f.window(w, r, len(reviews))
 		f.encode(w).reviews(f, reviews[start:end])
+	case len(rest) == 3 && rest[0] == "pulls" && rest[2] == "comments":
+		comments := repository.threadReviewComments[f.number(rest[1])]
+		start, end := f.window(w, r, len(comments))
+		f.encode(w).reviewComments(f, comments[start:end])
+	case len(rest) == 3 && rest[0] == "issues" && rest[2] == "comments":
+		comments := repository.threadComments[f.number(rest[1])]
+		start, end := f.window(w, r, len(comments))
+		f.encode(w).issueComments(f, comments[start:end])
+	case len(rest) == 3 && rest[0] == "issues" && rest[2] == "events":
+		events := repository.threadEvents[f.number(rest[1])]
+		start, end := f.window(w, r, len(events))
+		f.encode(w).issueEvents(f, events[start:end])
 	case path == "issues":
 		start, end := f.window(w, r, len(repository.issues))
 		f.encode(w).issues(f, repository.issues[start:end])
@@ -320,6 +333,12 @@ func (f *fakeGitHub) serveRepository(w http.ResponseWriter, r *http.Request, rep
 	default:
 		notFound(w, "Not Found")
 	}
+}
+
+func (f *fakeGitHub) number(segment string) int {
+	number, err := strconv.Atoi(segment)
+	f.check(err)
+	return number
 }
 
 func (f *fakeGitHub) servePulls(w http.ResponseWriter, r *http.Request, repository *fakeRepository) {
@@ -615,13 +634,16 @@ func newRepository(id int64, fullName string) *fakeRepository {
 			CreatedAt:     stamp(1),
 			ForksCount:    new(0),
 		},
-		reviews:   map[int][]*gh.PullRequestReview{},
-		commits:   map[string]*gh.RepositoryCommit{},
-		compare:   map[string]string{},
-		orphans:   map[string]bool{},
-		rules:     map[string][]string{},
-		files:     map[string]string{},
-		fileTypes: map[string]string{},
+		reviews:              map[int][]*gh.PullRequestReview{},
+		threadEvents:         map[int][]*gh.IssueEvent{},
+		threadComments:       map[int][]*gh.IssueComment{},
+		threadReviewComments: map[int][]*gh.PullRequestComment{},
+		commits:              map[string]*gh.RepositoryCommit{},
+		compare:              map[string]string{},
+		orphans:              map[string]bool{},
+		rules:                map[string][]string{},
+		files:                map[string]string{},
+		fileTypes:            map[string]string{},
 	}
 }
 

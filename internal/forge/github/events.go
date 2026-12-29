@@ -61,13 +61,6 @@ func (f *Forge) issueAndPullRequestEvents(
 	for _, event := range pulls.opened {
 		newest.add(event.Actor, event.At)
 	}
-	add := func(user *gh.User, at *gh.Timestamp) error {
-		if at == nil {
-			return errors.New("event has no time")
-		}
-		newest.add(actor(user), at.Time)
-		return nil
-	}
 
 	err := f.getPages(ctx, path+"/issues?state=all&per_page=100", func(body []byte) error {
 		var page []*gh.Issue
@@ -75,7 +68,7 @@ func (f *Forge) issueAndPullRequestEvents(
 			return err
 		}
 		for _, issue := range page {
-			if err := add(issue.User, issue.CreatedAt); err != nil {
+			if err := newest.addStamped(issue.User, issue.CreatedAt); err != nil {
 				return err
 			}
 		}
@@ -84,52 +77,10 @@ func (f *Forge) issueAndPullRequestEvents(
 	if err != nil {
 		return nil, err
 	}
-	err = f.getPages(ctx, path+"/issues/comments?per_page=100", func(body []byte) error {
-		var page []*gh.IssueComment
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, comment := range page {
-			if err := add(comment.User, comment.CreatedAt); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := f.addCommentsAndEvents(ctx, path+"/issues", path+"/pulls", newest); err != nil {
 		return nil, err
 	}
-	err = f.getPages(ctx, path+"/pulls/comments?per_page=100", func(body []byte) error {
-		var page []*gh.PullRequestComment
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, comment := range page {
-			if err := add(comment.User, comment.CreatedAt); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	err = f.getPages(ctx, path+"/issues/events?per_page=100", func(body []byte) error {
-		var page []*gh.IssueEvent
-		if err := json.Unmarshal(body, &page); err != nil {
-			return err
-		}
-		for _, event := range page {
-			if passiveIssueEvent(event.GetEvent()) {
-				continue
-			}
-			if err := add(issueEventActor(event), event.CreatedAt); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := f.upstreamDiscussions(ctx, repository.Upstream, pulls.upstreamNumbers, newest); err != nil {
 		return nil, err
 	}
 	if pulls.ownCount > 0 {
@@ -138,6 +89,89 @@ func (f *Forge) issueAndPullRequestEvents(
 		}
 	}
 	return newest.events(), nil
+}
+
+func (f *Forge) upstreamDiscussions(
+	ctx context.Context,
+	upstream *forge.Upstream,
+	numbers []int,
+	newest newestByActor,
+) error {
+	for _, number := range numbers {
+		path := repositoryPath(upstream.Owner, upstream.Name)
+		issue := path + "/issues/" + strconv.Itoa(number)
+		pull := path + "/pulls/" + strconv.Itoa(number)
+		if err := f.addCommentsAndEvents(ctx, issue, pull, newest); err != nil {
+			return fmt.Errorf("upstream pull request %d: %w", number, err)
+		}
+		if err := f.addReviews(ctx, pull+"/reviews?per_page=100", newest); err != nil {
+			return fmt.Errorf("upstream pull request %d: %w", number, err)
+		}
+	}
+	return nil
+}
+
+func (f *Forge) addCommentsAndEvents(ctx context.Context, issues, pulls string, newest newestByActor) error {
+	err := f.getPages(ctx, issues+"/comments?per_page=100", func(body []byte) error {
+		var page []*gh.IssueComment
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, comment := range page {
+			if err := newest.addStamped(comment.User, comment.CreatedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	err = f.getPages(ctx, pulls+"/comments?per_page=100", func(body []byte) error {
+		var page []*gh.PullRequestComment
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, comment := range page {
+			if err := newest.addStamped(comment.User, comment.CreatedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return f.getPages(ctx, issues+"/events?per_page=100", func(body []byte) error {
+		var page []*gh.IssueEvent
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, event := range page {
+			if passiveIssueEvent(event.GetEvent()) {
+				continue
+			}
+			if err := newest.addStamped(issueEventActor(event), event.CreatedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (f *Forge) addReviews(ctx context.Context, path string, newest newestByActor) error {
+	return f.getPages(ctx, path, func(body []byte) error {
+		var page []*gh.PullRequestReview
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, review := range page {
+			if review.SubmittedAt != nil {
+				newest.add(actor(review.User), review.SubmittedAt.Time)
+			}
+		}
+		return nil
+	})
 }
 
 func (f *Forge) reviews(ctx context.Context, repository forge.Repository, newest newestByActor) error {
@@ -173,19 +207,7 @@ func (f *Forge) reviews(ctx context.Context, repository forge.Repository, newest
 	}
 	for _, number := range overflowing {
 		path := repositoryPath(repository.Owner, repository.Name) + "/pulls/" + strconv.Itoa(number) + "/reviews?per_page=100"
-		err := f.getPages(ctx, path, func(body []byte) error {
-			var page []*gh.PullRequestReview
-			if err := json.Unmarshal(body, &page); err != nil {
-				return err
-			}
-			for _, review := range page {
-				if review.SubmittedAt != nil {
-					newest.add(actor(review.User), review.SubmittedAt.Time)
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if err := f.addReviews(ctx, path, newest); err != nil {
 			return err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,6 +30,14 @@ func (n newestByActor) add(who forge.Actor, at time.Time) {
 	if known, ok := n[key]; !ok || at.After(known.At) {
 		n[key] = forge.Event{Actor: who, At: at}
 	}
+}
+
+func (n newestByActor) addStamped(user *gh.User, at *gh.Timestamp) error {
+	if at == nil {
+		return errors.New("event has no time")
+	}
+	n.add(actor(user), at.Time)
+	return nil
 }
 
 func (n newestByActor) events() []forge.Event {

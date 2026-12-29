@@ -48,6 +48,7 @@ type pullRequests struct {
 	mergedIntoUpstream map[string]bool
 	opened             []forge.Event
 	ownCount           int
+	upstreamNumbers    []int
 }
 
 func (p *pullRequests) addOpen(base string, number int) {
@@ -114,6 +115,7 @@ func (f *Forge) upstreamPullRequests(
 			if head.GetRepo().GetID() != detail.GetID() || head.GetRef() != branch.name {
 				return
 			}
+			pulls.upstreamNumbers = append(pulls.upstreamNumbers, pull.GetNumber())
 			pulls.opened = append(pulls.opened, forge.Event{Actor: actor(pull.User), At: pull.CreatedAt.Time})
 			if pull.GetState() == "open" {
 				pulls.addOpen(upstream.Owner+"/"+upstream.Name, pull.GetNumber())

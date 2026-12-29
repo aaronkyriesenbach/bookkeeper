@@ -86,6 +86,29 @@ func forkWorld(t *testing.T) world {
 		{User: user("alice")},
 	}
 
+	merged := &gh.IssueEvent{Event: new("merged"), Actor: user("maintainer"), CreatedAt: stamp(80)}
+	assigned := &gh.IssueEvent{Event: new("assigned"), Actor: user("assignee"), Assigner: user("peggy"), CreatedAt: stamp(79)}
+	requested := &gh.IssueEvent{
+		Event: new("review_requested"), Actor: user("reviewer"), ReviewRequester: user("quinn"), CreatedAt: stamp(78),
+	}
+	upstream.threadEvents[11] = []*gh.IssueEvent{
+		merged, assigned, requested,
+		{Event: new("mentioned"), Actor: user("ivan"), CreatedAt: stamp(92)},
+		{Event: new("subscribed"), Actor: user("ivan"), CreatedAt: stamp(93)},
+		{Event: new("unsubscribed"), Actor: user("ivan"), CreatedAt: stamp(94)},
+	}
+	upstream.threadComments[12] = []*gh.IssueComment{
+		{User: user("rupert"), CreatedAt: stamp(77)},
+		{User: botUser("ci[bot]"), CreatedAt: stamp(76)},
+	}
+	upstream.threadReviewComments[13] = []*gh.PullRequestComment{{User: user("sybil"), CreatedAt: stamp(75)}}
+	upstream.reviews[12] = []*gh.PullRequestReview{
+		{User: user("trent"), SubmittedAt: stamp(74)},
+		{User: botUser("sonar[bot]"), SubmittedAt: stamp(73)},
+		{User: user("pending")},
+	}
+	upstream.threadEvents[14] = []*gh.IssueEvent{{Event: new("closed"), Actor: user("victor"), CreatedAt: stamp(99)}}
+
 	fork.rules["contained"] = []string{"pull_request", "non_fast_forward"}
 	fork.rules["squashed"] = []string{"required_signatures", "deletion"}
 	fork.rules["feature/open"] = []string{"deletion"}
@@ -142,6 +165,14 @@ func forkSnapshot() forge.Snapshot {
 		},
 		OpenPullRequests: 3,
 		IssueAndPullRequestEvents: []forge.Event{
+			at(forge.Actor{Login: "maintainer"}, 80),
+			at(forge.Actor{Login: "peggy"}, 79),
+			at(forge.Actor{Login: "quinn"}, 78),
+			at(forge.Actor{Login: "rupert"}, 77),
+			at(forge.Actor{Login: "ci[bot]", IsBot: true}, 76),
+			at(forge.Actor{Login: "sybil"}, 75),
+			at(forge.Actor{Login: "trent"}, 74),
+			at(forge.Actor{Login: "sonar[bot]", IsBot: true}, 73),
 			at(renovate, 70),
 			at(forge.Actor{Login: "mallory"}, 50),
 			at(forge.Actor{Login: "copilot", IsBot: true}, 45),
@@ -198,6 +229,18 @@ func TestInspectFork(t *testing.T) {
 	}
 }
 
+func TestInspectReadsNoThreadsOfOtherPeoplesUpstreamPullRequests(t *testing.T) {
+	w := forkWorld(t)
+
+	if _, err := inspectFork(t, w); err != nil {
+		t.Fatalf("Inspect(): %v", err)
+	}
+
+	if got := w.count("GET /repos/bob/tool/issues/14/") + w.count("GET /repos/bob/tool/pulls/14/"); got != 0 {
+		t.Errorf("calls = %v, want none for pull request 14", w.calls())
+	}
+}
+
 func TestInspectFailsClosedWhenAnyRequestFails(t *testing.T) {
 	for _, pageSize := range []int{100, 1} {
 		w := forkWorld(t)
@@ -212,6 +255,9 @@ func TestInspectFailsClosedWhenAnyRequestFails(t *testing.T) {
 			"GET /repos/alice/tool", "GET /repos/bob/tool", "/branches", "/activity", "/pulls?", "head=alice",
 			"/pulls/comments", "/issues?", "/issues/comments", "/issues/events", "/compare/", "/commits/",
 			"/rules/branches/", "/contents/", "pullRequests(", "refs(",
+			"/repos/bob/tool/issues/11/events", "/repos/bob/tool/issues/11/comments",
+			"/repos/bob/tool/pulls/11/comments", "/repos/bob/tool/pulls/11/reviews",
+			"/repos/bob/tool/issues/12/events", "/repos/bob/tool/issues/13/events",
 		} {
 			requested := false
 			for _, request := range requests {
@@ -315,6 +361,41 @@ func TestInspectFailsClosedOnUnreadableAnswers(t *testing.T) {
 		{
 			name:    "comment without timestamp",
 			prepare: func(w world) { w.fork.issueComments[0].CreatedAt = nil },
+		},
+		{
+			name:    "upstream comment without timestamp",
+			prepare: func(w world) { w.upstream.threadComments[12][0].CreatedAt = nil },
+		},
+		{
+			name:    "upstream review comment without timestamp",
+			prepare: func(w world) { w.upstream.threadReviewComments[13][0].CreatedAt = nil },
+		},
+		{
+			name:    "upstream issue event without timestamp",
+			prepare: func(w world) { w.upstream.threadEvents[11][0].CreatedAt = nil },
+		},
+		{
+			name: "truncated upstream reviews",
+			prepare: func(w world) {
+				w.intercept = func(key string, _ *http.Request) *response {
+					if !strings.HasPrefix(key, "GET /repos/bob/tool/pulls/12/reviews") {
+						return nil
+					}
+					return &response{status: http.StatusOK, body: `[{"submitted_at"`}
+				}
+			},
+		},
+		{
+			name: "upstream next page link leads back to the same page",
+			prepare: func(w world) {
+				w.intercept = func(key string, _ *http.Request) *response {
+					if !strings.HasPrefix(key, "GET /repos/bob/tool/issues/11/events") {
+						return nil
+					}
+					link := "<" + w.server.URL + "/repos/bob/tool/issues/11/events?per_page=100>; rel=\"next\""
+					return &response{status: http.StatusOK, header: map[string]string{"Link": link}, body: "[]"}
+				}
+			},
 		},
 		{
 			name:    "unknown pull request state",
