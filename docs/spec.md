@@ -8,7 +8,7 @@ Find stale branches and repositories on a git forge, send notices through Appris
 
 - Written in Go, shipped as a container, published to ghcr.io.
 - Public repository `aaronkyriesenbach/bookkeeper`, AGPL-3.0.
-- GitHub is the only forge in v1, authenticated as a private GitHub App with an account allowlist.
+- GitHub is the only forge in v1, authenticated with one private GitHub App per account. Personal accounts and organizations are both supported.
 - Core logic and all configuration are forge-neutral. Forge specifics stay behind one interface.
 
 ## Terminology
@@ -104,10 +104,13 @@ maxActionsPerRun: 20
 
 forge:
   type: github
-  appId: 123456
-  privateKeyFile: /secrets/private-key.pem
   accounts:
-    - aaronkyriesenbach
+    - name: aaronkyriesenbach
+      appId: 123456
+      privateKeyFile: /secrets/aaronkyriesenbach.pem
+    - name: example-org
+      appId: 234567
+      privateKeyFile: /secrets/example-org.pem
 
 apprise:
   url: http://apprise.apprise.svc:8000
@@ -139,6 +142,8 @@ rules:
 ```
 
 With these branch defaults and a known schedule, notices go out on days 90, 113 and 119, the final notice on the last run before day 120, and deletion on day 120. The `rules` entry is an example, not a default.
+
+Each `accounts` entry is a personal account or organization with its own private app, registered under and installed on that account. bookkeeper only acts on the installation that matches `name`. An empty list or a repeated `name` is a startup error. If an account fails to authenticate or has no installation, it is reported and the other accounts still run.
 
 `dryRun: true` logs what would happen. It sends nothing, changes nothing and stores no state.
 
