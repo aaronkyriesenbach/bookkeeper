@@ -21,12 +21,14 @@ import (
 const (
 	defaultBaseURL          = "https://api.github.com/"
 	defaultMaxRateLimitWait = 15 * time.Minute
+	defaultRequestTimeout   = time.Minute
 )
 
 type Options struct {
 	BaseURL          string
 	Transport        http.RoundTripper
 	MaxRateLimitWait time.Duration
+	RequestTimeout   time.Duration
 	Sleep            func(context.Context, time.Duration) error
 	Now              func() time.Time
 }
@@ -42,6 +44,9 @@ func (o Options) withDefaults() Options {
 	if o.MaxRateLimitWait == 0 {
 		o.MaxRateLimitWait = defaultMaxRateLimitWait
 	}
+	if o.RequestTimeout == 0 {
+		o.RequestTimeout = defaultRequestTimeout
+	}
 	if o.Sleep == nil {
 		o.Sleep = sleepContext
 	}
@@ -51,8 +56,12 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-func (o Options) retrying() *retryTransport {
-	return &retryTransport{base: o.Transport, sleep: o.Sleep, now: o.Now, maxWait: o.MaxRateLimitWait}
+func (o Options) deadlined() deadlineTransport {
+	return deadlineTransport{base: o.Transport, timeout: o.RequestTimeout}
+}
+
+func (o Options) retrying(authenticating http.RoundTripper) *retryTransport {
+	return &retryTransport{base: authenticating, sleep: o.Sleep, now: o.Now, maxWait: o.MaxRateLimitWait}
 }
 
 type Forge struct {
@@ -65,12 +74,12 @@ var _ forge.Forge = (*Forge)(nil)
 
 func New(ctx context.Context, account config.Account, options Options) (*Forge, error) {
 	options = options.withDefaults()
-	app, err := ghinstallation.NewAppsTransportKeyFromFile(options.retrying(), account.AppID, account.PrivateKeyFile)
+	app, err := ghinstallation.NewAppsTransportKeyFromFile(options.deadlined(), account.AppID, account.PrivateKeyFile)
 	if err != nil {
 		return nil, fmt.Errorf("account %s: private key: %w", account.Name, err)
 	}
 	app.BaseURL = strings.TrimSuffix(options.BaseURL, "/")
-	asApp, err := newForge(account.Name, options.BaseURL, app)
+	asApp, err := newForge(account.Name, options.BaseURL, options.retrying(app))
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +91,7 @@ func New(ctx context.Context, account config.Account, options Options) (*Forge, 
 	if _, err := transport.Token(ctx); err != nil {
 		return nil, fmt.Errorf("account %s: authenticate installation: %w", account.Name, err)
 	}
-	return newForge(account.Name, options.BaseURL, transport)
+	return newForge(account.Name, options.BaseURL, options.retrying(transport))
 }
 
 func newForge(account, baseURL string, transport http.RoundTripper) (*Forge, error) {

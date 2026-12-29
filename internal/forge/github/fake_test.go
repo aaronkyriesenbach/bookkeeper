@@ -52,6 +52,7 @@ type response struct {
 	status int
 	header map[string]string
 	body   string
+	stall  bool
 }
 
 type crossPull struct {
@@ -91,6 +92,11 @@ type fakeGitHub struct {
 	requests      []string
 	methods       []string
 	intercept     func(key string, request *http.Request) *response
+	release       chan struct{}
+
+	firstTokenLifetime time.Duration
+	tokensIssued       int
+	tokenExpiry        time.Time
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -101,10 +107,51 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		installations: []*gh.Installation{
 			{ID: new(int64(7)), Account: user("Alice")},
 		},
+		release: make(chan struct{}),
 	}
 	fake.server = httptest.NewServer(http.HandlerFunc(fake.serve))
 	t.Cleanup(fake.server.Close)
+	t.Cleanup(func() { close(fake.release) })
 	return fake
+}
+
+func (f *fakeGitHub) issueToken() (string, time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lifetime := time.Hour
+	if f.tokensIssued == 0 && f.firstTokenLifetime != 0 {
+		lifetime = f.firstTokenLifetime
+	}
+	f.tokensIssued++
+	f.tokenExpiry = time.Now().Add(lifetime)
+	return installationToken + "-" + strconv.Itoa(f.tokensIssued), f.tokenExpiry
+}
+
+func (f *fakeGitHub) currentAuthorization() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return "token " + installationToken + "-" + strconv.Itoa(f.tokensIssued)
+}
+
+func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, answer *response) {
+	if answer.status != 0 {
+		for name, value := range answer.header {
+			w.Header().Set(name, value)
+		}
+		w.WriteHeader(answer.status)
+		_, err := io.WriteString(w, answer.body)
+		f.check(err)
+	}
+	if !answer.stall {
+		return
+	}
+	if answer.status != 0 {
+		f.check(http.NewResponseController(w).Flush())
+	}
+	select {
+	case <-r.Context().Done():
+	case <-f.release:
+	}
 }
 
 func (f *fakeGitHub) add(repositories ...*fakeRepository) {
@@ -164,12 +211,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if intercept != nil {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if answer := intercept(key, r); answer != nil {
-			for name, value := range answer.header {
-				w.Header().Set(name, value)
-			}
-			w.WriteHeader(answer.status)
-			_, err := io.WriteString(w, answer.body)
-			f.check(err)
+			f.answer(w, r, answer)
 			return
 		}
 	}
@@ -179,15 +221,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 		f.graphQL(w, body)
 	case r.Method == http.MethodPost && len(segments) == 4 && segments[3] == "access_tokens":
+		token, expiry := f.issueToken()
 		w.WriteHeader(http.StatusCreated)
-		f.encode(w).check(f, map[string]string{"token": installationToken, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+		f.encode(w).check(f, map[string]string{"token": token, "expires_at": expiry.Format(time.RFC3339Nano)})
 	case r.Method != http.MethodGet:
 		f.t.Errorf("unexpected request %s", key)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	case r.URL.Path == "/app/installations":
 		start, end := f.window(w, r, len(f.installations))
 		f.encode(w).installations(f, f.installations[start:end])
-	case r.Header.Get("Authorization") != "token "+installationToken:
+	case r.Header.Get("Authorization") != f.currentAuthorization():
 		f.t.Errorf("request %s is not authenticated as the installation", key)
 		w.WriteHeader(http.StatusUnauthorized)
 	case r.URL.Path == "/installation/repositories":
@@ -543,8 +586,13 @@ func (f *fakeGitHub) options(sleeper *sleeps) github.Options {
 
 func (f *fakeGitHub) connect(sleeper *sleeps) *github.Forge {
 	f.t.Helper()
+	return f.connectWith(f.options(sleeper))
+}
+
+func (f *fakeGitHub) connectWith(options github.Options) *github.Forge {
+	f.t.Helper()
 	account := config.Account{Name: "alice", AppID: 1, PrivateKeyFile: privateKeyFile(f.t)}
-	connected, err := github.New(context.Background(), account, f.options(sleeper))
+	connected, err := github.New(context.Background(), account, options)
 	if err != nil {
 		f.t.Fatalf("New(): %v", err)
 	}

@@ -163,6 +163,7 @@ func TestJudgeRepositoryActivity(t *testing.T) {
 		name       string
 		snapshot   forge.Snapshot
 		ignore     []string
+		bots       []string
 		firstSeen  time.Time
 		wantStatus policy.Status
 		wantLast   time.Time
@@ -201,6 +202,25 @@ func TestJudgeRepositoryActivity(t *testing.T) {
 			wantLast:   daysAgo(30),
 		},
 		{
+			name: "human work on a branch that no longer exists",
+			snapshot: forge.Snapshot{
+				Branches:            []forge.Branch{staleBranch},
+				DeletedBranchEvents: []forge.Event{event(human, 12), event(human, 300)},
+			},
+			wantStatus: policy.StatusActive,
+			wantLast:   daysAgo(12),
+		},
+		{
+			name: "bots and ignored actors on a branch that no longer exists",
+			snapshot: forge.Snapshot{
+				Branches:            []forge.Branch{staleBranch},
+				DeletedBranchEvents: []forge.Event{event(bot, 1), event(ignored, 2)},
+			},
+			bots:       []string{"release-robot"},
+			wantStatus: policy.StatusStale,
+			wantLast:   daysAgo(900),
+		},
+		{
 			name: "human creation of the repository",
 			snapshot: forge.Snapshot{
 				Repository: forge.Repository{CreatedAt: daysAgo(40), Creator: &human},
@@ -219,11 +239,14 @@ func TestJudgeRepositoryActivity(t *testing.T) {
 			wantLast:   daysAgo(900),
 		},
 		{
-			name: "creation by an unknown creator is not established",
+			name: "a creator the forge does not name counts as human",
 			snapshot: forge.Snapshot{
-				Repository: forge.Repository{CreatedAt: daysAgo(400)},
+				Repository: forge.Repository{CreatedAt: daysAgo(40)},
+				Branches:   []forge.Branch{staleBranch},
 			},
-			wantStatus: policy.StatusUnstarted,
+			bots:       []string{""},
+			wantStatus: policy.StatusActive,
+			wantLast:   daysAgo(40),
 		},
 		{
 			name:       "no activity counts from first seen",
@@ -243,7 +266,7 @@ func TestJudgeRepositoryActivity(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			input := policy.Input{Snapshot: test.snapshot, Now: now}
+			input := policy.Input{Snapshot: test.snapshot, Now: now, IgnoredActors: test.bots}
 			input.RepositoryConfig.Branches.Ignore = test.ignore
 			got := policy.JudgeRepository(input, repositorySettings(), test.firstSeen)
 

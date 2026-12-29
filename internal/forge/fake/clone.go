@@ -14,6 +14,7 @@ func cloneSnapshot(snapshot forge.Snapshot) forge.Snapshot {
 		snapshot.Branches[i].Creations = slices.Clone(snapshot.Branches[i].Creations)
 	}
 	snapshot.IssueAndPullRequestEvents = slices.Clone(snapshot.IssueAndPullRequestEvents)
+	snapshot.DeletedBranchEvents = slices.Clone(snapshot.DeletedBranchEvents)
 	snapshot.Files = cloneFiles(snapshot.Files)
 	snapshot.UpstreamFiles = cloneFiles(snapshot.UpstreamFiles)
 	return snapshot

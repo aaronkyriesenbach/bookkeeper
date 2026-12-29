@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,17 @@ type graphQLReviewedPullRequests struct {
 
 func passiveIssueEvent(kind string) bool {
 	return kind == "mentioned" || kind == "subscribed" || kind == "unsubscribed"
+}
+
+func issueEventActor(event *gh.IssueEvent) *gh.User {
+	var named *gh.User
+	switch event.GetEvent() {
+	case "assigned", "unassigned":
+		named = event.Assigner
+	case "review_requested", "review_request_removed":
+		named = event.ReviewRequester
+	}
+	return cmp.Or(named, event.Actor)
 }
 
 func (f *Forge) issueAndPullRequestEvents(
@@ -111,7 +123,7 @@ func (f *Forge) issueAndPullRequestEvents(
 			if passiveIssueEvent(event.GetEvent()) {
 				continue
 			}
-			if err := add(event.Actor, event.CreatedAt); err != nil {
+			if err := add(issueEventActor(event), event.CreatedAt); err != nil {
 				return err
 			}
 		}

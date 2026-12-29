@@ -93,7 +93,7 @@ func (f *Forge) inspect(ctx context.Context, expected forge.Repository) (forge.S
 			heads[listed.tip] = head
 		}
 		protected := listed.protected
-		if !protected {
+		if !protected && listed.name != repository.DefaultBranch {
 			if protected, err = rules.blockDeletion(ctx, listed.name); err != nil {
 				return forge.Snapshot{}, err
 			}
@@ -120,6 +120,7 @@ func (f *Forge) inspect(ctx context.Context, expected forge.Repository) (forge.S
 	if snapshot.IssueAndPullRequestEvents, err = f.issueAndPullRequestEvents(ctx, repository, pulls); err != nil {
 		return forge.Snapshot{}, err
 	}
+	snapshot.DeletedBranchEvents = activity.deletedBranchEvents(branches)
 	return snapshot, nil
 }
 

@@ -9,7 +9,112 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aaronkyriesenbach/bookkeeper/internal/config"
+	"github.com/aaronkyriesenbach/bookkeeper/internal/forge/github"
 )
+
+const testRequestTimeout = time.Second
+
+func TestInspectAbandonsAStalledResponse(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		give response
+	}{
+		{name: "no headers", path: "/branches", give: response{stall: true}},
+		{name: "body stops", path: "/branches", give: response{status: http.StatusOK, body: `[{"name":`, stall: true}},
+		{name: "rate limit body stops", path: "/branches", give: response{status: http.StatusForbidden, body: `{"mess`, stall: true}},
+		{name: "GraphQL body stops", path: "pullRequests(", give: response{status: http.StatusOK, body: `{"data":`, stall: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			w := forkWorld(t)
+			options := w.options(&sleeps{})
+			options.RequestTimeout = testRequestTimeout
+			connected := w.connectWith(options)
+			w.intercept = func(key string, _ *http.Request) *response {
+				if !strings.Contains(key, test.path) {
+					return nil
+				}
+				return &test.give
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*testRequestTimeout)
+			defer cancel()
+
+			_, err := connected.Inspect(ctx, listed(w.fork))
+
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Errorf("Inspect() error = %v, caller context = %v; want the request deadline", err, ctx.Err())
+			}
+		})
+	}
+}
+
+func TestNewAbandonsAStalledTokenRequest(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.intercept = func(key string, _ *http.Request) *response {
+		if !strings.Contains(key, "/access_tokens") {
+			return nil
+		}
+		return &response{stall: true}
+	}
+	options := fake.options(&sleeps{})
+	options.RequestTimeout = testRequestTimeout
+	account := config.Account{Name: "alice", AppID: 1, PrivateKeyFile: privateKeyFile(t)}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*testRequestTimeout)
+	defer cancel()
+
+	_, err := github.New(ctx, account, options)
+
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Errorf("New() error = %v, caller context = %v; want the request deadline", err, ctx.Err())
+	}
+}
+
+func TestRequestDeadlineDoesNotCoverRateLimitWaits(t *testing.T) {
+	w := forkWorld(t)
+	options := w.options(&sleeps{})
+	options.RequestTimeout = testRequestTimeout
+	options.Sleep = func(context.Context, time.Duration) error {
+		time.Sleep(testRequestTimeout + testRequestTimeout/5)
+		return nil
+	}
+	connected := w.connectWith(options)
+	w.intercept = limited(1, "/branches", primaryLimit(epoch.Add(time.Minute)))
+
+	if _, err := connected.Inspect(context.Background(), listed(w.fork)); err != nil {
+		t.Fatalf("Inspect(): %v", err)
+	}
+}
+
+func TestRetryAfterARateLimitUsesARenewedToken(t *testing.T) {
+	w := forkWorld(t)
+	w.firstTokenLifetime = time.Minute + 2*time.Second
+	options := w.options(&sleeps{})
+	options.Sleep = func(context.Context, time.Duration) error {
+		time.Sleep(time.Until(w.tokenExpiry.Add(-time.Minute)) + 100*time.Millisecond)
+		return nil
+	}
+	connected := w.connectWith(options)
+	var authorizations []string
+	limit := limited(1, "/branches", primaryLimit(epoch.Add(time.Minute)))
+	w.intercept = func(key string, request *http.Request) *response {
+		if strings.Contains(key, "/branches") && !strings.Contains(key, "/rules/") {
+			authorizations = append(authorizations, request.Header.Get("Authorization"))
+		}
+		return limit(key, request)
+	}
+
+	if _, err := connected.Inspect(context.Background(), listed(w.fork)); err != nil {
+		t.Fatalf("Inspect(): %v", err)
+	}
+
+	want := []string{"token " + installationToken + "-1", "token " + installationToken + "-2"}
+	if !slices.Equal(authorizations, want) {
+		t.Errorf("authorizations = %q, want %q", authorizations, want)
+	}
+}
 
 func limited(times int, path string, answer *response) func(string, *http.Request) *response {
 	return func(key string, _ *http.Request) *response {

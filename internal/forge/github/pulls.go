@@ -114,6 +114,7 @@ func (f *Forge) upstreamPullRequests(
 			if head.GetRepo().GetID() != detail.GetID() || head.GetRef() != branch.name {
 				return
 			}
+			pulls.opened = append(pulls.opened, forge.Event{Actor: actor(pull.User), At: pull.CreatedAt.Time})
 			if pull.GetState() == "open" {
 				pulls.addOpen(upstream.Owner+"/"+upstream.Name, pull.GetNumber())
 				pulls.openHeads[branch.name] = true

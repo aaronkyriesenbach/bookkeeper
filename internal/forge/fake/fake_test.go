@@ -20,7 +20,8 @@ func snapshot(id forge.RepositoryID) forge.Snapshot {
 			{Name: "main", Tip: "aaa", Default: true},
 			{Name: "topic", Tip: "bbb", Pushes: []forge.Event{{Actor: forge.Actor{Login: "alice"}}}},
 		},
-		Files: []forge.RepositoryFile{{Name: forge.RepositoryFileName, Content: []byte("ignore: false")}},
+		DeletedBranchEvents: []forge.Event{{Actor: forge.Actor{Login: "alice"}}},
+		Files:               []forge.RepositoryFile{{Name: forge.RepositoryFileName, Content: []byte("ignore: false")}},
 	}
 }
 
@@ -84,6 +85,7 @@ func TestForgeSnapshotsAreCopies(t *testing.T) {
 		s.Repository.Creator.Login = "changed"
 		s.Branches[1].Tip = "changed"
 		s.Branches[1].Pushes[0].Actor.Login = "changed"
+		s.DeletedBranchEvents[0].Actor.Login = "changed"
 		s.Files[0].Content[0] = 'X'
 	}
 	repositories, err := f.Repositories(context.Background())

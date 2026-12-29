@@ -77,6 +77,7 @@ type Snapshot struct {
 	Branches                  []Branch
 	OpenPullRequests          int
 	IssueAndPullRequestEvents []Event
+	DeletedBranchEvents       []Event
 	Files                     []RepositoryFile
 	UpstreamFiles             []RepositoryFile
 }

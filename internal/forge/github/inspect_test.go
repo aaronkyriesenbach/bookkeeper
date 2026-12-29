@@ -41,6 +41,9 @@ func forkWorld(t *testing.T) world {
 	fork.activityBy("branch_creation", "contained", user("alice"), 5)
 	fork.activityBy("branch_deletion", "contained", user("alice"), 99)
 	fork.activityBy("push", "gone", user("alice"), 98)
+	fork.activityBy("branch_creation", "gone", user("niaj"), 97)
+	fork.activityBy("branch_deletion", "gone", botUser("renovate[bot]"), 96)
+	fork.activityBy("branch_deletion", "long/gone", user("olivia"), 95)
 	fork.activityBy("push", "squashed", nil, 21)
 
 	fork.pulls = []*gh.PullRequest{
@@ -56,6 +59,10 @@ func forkWorld(t *testing.T) world {
 		mergedPull(pull(13, fork, "into-feature", "sha-into", upstream, "release")),
 		pull(14, stranger, "squashed", "sha-stranger", upstream, "trunk"),
 	}
+	upstream.pulls[2].User = user("mallory")
+	upstream.pulls[2].CreatedAt = stamp(50)
+	upstream.pulls[3].User = user("oscar")
+	upstream.pulls[3].CreatedAt = stamp(51)
 
 	fork.issues = []*gh.Issue{
 		{Number: new(3), User: user("erin"), CreatedAt: stamp(40)},
@@ -136,6 +143,7 @@ func forkSnapshot() forge.Snapshot {
 		OpenPullRequests: 3,
 		IssueAndPullRequestEvents: []forge.Event{
 			at(renovate, 70),
+			at(forge.Actor{Login: "mallory"}, 50),
 			at(forge.Actor{Login: "copilot", IsBot: true}, 45),
 			at(forge.Actor{Login: "judy"}, 44),
 			at(forge.Actor{Login: "heidi"}, 43),
@@ -144,6 +152,12 @@ func forkSnapshot() forge.Snapshot {
 			at(forge.Actor{Login: "erin"}, 40),
 			at(alice, 39),
 			at(forge.Actor{}, 3),
+		},
+		DeletedBranchEvents: []forge.Event{
+			at(alice, 99),
+			at(forge.Actor{Login: "niaj"}, 97),
+			at(renovate, 96),
+			at(forge.Actor{Login: "olivia"}, 95),
 		},
 		Files:         []forge.RepositoryFile{{Name: forge.RepositoryFileName, Content: []byte("ignore: false\n")}},
 		UpstreamFiles: []forge.RepositoryFile{{Name: forge.HiddenRepositoryFileName, Content: []byte("ignore: true\n")}},
@@ -554,6 +568,64 @@ func TestInspectOrphanBranchOnlyForThatExactAnswer(t *testing.T) {
 				t.Error("Inspect() succeeded")
 			}
 		})
+	}
+}
+
+func TestInspectAttributesEventsToWhoActed(t *testing.T) {
+	fake, repository := standalone(t)
+	event := func(kind, actor string, at int) *gh.IssueEvent {
+		return &gh.IssueEvent{Event: &kind, Actor: user(actor), CreatedAt: stamp(at)}
+	}
+	assigned := event("assigned", "assignee-one", 20)
+	assigned.Assigner = user("assigner")
+	unassigned := event("unassigned", "assignee-two", 21)
+	unassigned.Assigner = botUser("triage[bot]")
+	requested := event("review_requested", "reviewer-one", 22)
+	requested.ReviewRequester = user("requester")
+	removed := event("review_request_removed", "reviewer-two", 23)
+	removed.ReviewRequester = user("remover")
+	closed := event("closed", "closer", 24)
+	closed.Assigner = user("not-the-closer")
+	closed.ReviewRequester = user("not-the-closer")
+	repository.issueEvents = []*gh.IssueEvent{
+		assigned, unassigned, requested, removed, closed,
+		event("assigned", "unnamed-assigner", 19),
+		event("review_requested", "unnamed-requester", 18),
+	}
+	connected := fake.connect(&sleeps{})
+
+	snapshot, err := connected.Inspect(context.Background(), listed(repository))
+	if err != nil {
+		t.Fatalf("Inspect(): %v", err)
+	}
+
+	at := func(login string, bot bool, n int) forge.Event {
+		return forge.Event{Actor: forge.Actor{Login: login, IsBot: bot}, At: day(n)}
+	}
+	want := []forge.Event{
+		at("closer", false, 24),
+		at("remover", false, 23),
+		at("requester", false, 22),
+		at("triage[bot]", true, 21),
+		at("assigner", false, 20),
+		at("unnamed-assigner", false, 19),
+		at("unnamed-requester", false, 18),
+	}
+	if !reflect.DeepEqual(snapshot.IssueAndPullRequestEvents, want) {
+		t.Errorf("events = %+v, want %+v", snapshot.IssueAndPullRequestEvents, want)
+	}
+}
+
+func TestInspectReadsNoRulesForTheDefaultBranch(t *testing.T) {
+	fake, repository := standalone(t)
+
+	if _, err := inspectTopic(t, fake, repository); err != nil {
+		t.Fatalf("Inspect(): %v", err)
+	}
+
+	if fake.count("GET /repos/alice/project/rules/branches/main") != 0 ||
+		fake.count("GET /repos/alice/project/rules/branches/topic") != 1 {
+		t.Errorf("calls = %v, want rules of topic only", fake.calls())
 	}
 }
 

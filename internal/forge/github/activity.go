@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,10 +49,34 @@ func actor(user *gh.User) forge.Actor {
 type branchActivity struct {
 	pushes    map[string]newestByActor
 	creations map[string]newestByActor
+	deletions newestByActor
+}
+
+func (a branchActivity) deletedBranchEvents(listed []listedBranch) []forge.Event {
+	existing := map[string]bool{}
+	for _, branch := range listed {
+		existing[branch.name] = true
+	}
+	newest := maps.Clone(a.deletions)
+	for _, byBranch := range []map[string]newestByActor{a.pushes, a.creations} {
+		for branch, byActor := range byBranch {
+			if existing[branch] {
+				continue
+			}
+			for _, event := range byActor {
+				newest.add(event.Actor, event.At)
+			}
+		}
+	}
+	return newest.events()
 }
 
 func (f *Forge) branchActivity(ctx context.Context, path string) (branchActivity, error) {
-	activity := branchActivity{pushes: map[string]newestByActor{}, creations: map[string]newestByActor{}}
+	activity := branchActivity{
+		pushes:    map[string]newestByActor{},
+		creations: map[string]newestByActor{},
+		deletions: newestByActor{},
+	}
 	err := f.getPages(ctx, path+"/activity?per_page=100", func(body []byte) error {
 		var page []*gh.RepositoryActivity
 		if err := json.Unmarshal(body, &page); err != nil {
@@ -62,7 +87,12 @@ func (f *Forge) branchActivity(ctx context.Context, path string) (branchActivity
 				return fmt.Errorf("activity %d is incomplete", entry.ID)
 			}
 			branch, isBranch := strings.CutPrefix(entry.Ref, "refs/heads/")
-			if !isBranch || entry.ActivityType == "branch_deletion" {
+			if !isBranch {
+				continue
+			}
+			who := forge.Actor{Login: entry.Actor.GetLogin(), IsBot: entry.Actor.GetType() == botType}
+			if entry.ActivityType == "branch_deletion" {
+				activity.deletions.add(who, entry.Timestamp.Time)
 				continue
 			}
 			target := activity.pushes
@@ -72,7 +102,6 @@ func (f *Forge) branchActivity(ctx context.Context, path string) (branchActivity
 			if target[branch] == nil {
 				target[branch] = newestByActor{}
 			}
-			who := forge.Actor{Login: entry.Actor.GetLogin(), IsBot: entry.Actor.GetType() == botType}
 			target[branch].add(who, entry.Timestamp.Time)
 		}
 		return nil

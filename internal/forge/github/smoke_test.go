@@ -67,7 +67,7 @@ func smokeRepository(t *testing.T, settings config.Config, token, full string) {
 	owner, name, _ := strings.Cut(full, "/")
 	counting := &readOnlyTransport{token: token}
 	options := Options{Transport: counting}.withDefaults()
-	connected, err := newForge(owner, options.BaseURL, options.retrying())
+	connected, err := newForge(owner, options.BaseURL, options.retrying(options.deadlined()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +97,9 @@ func smokeRepository(t *testing.T, settings config.Config, token, full string) {
 	}
 	t.Logf("visibility=%s fork=%t archived=%t default=%s created=%s%s", repository.Visibility, repository.Fork,
 		repository.Archived, repository.DefaultBranch, repository.CreatedAt.Format(time.DateOnly), upstream)
-	t.Logf("open pull requests=%d files=%d upstream files=%d events=%d",
-		snapshot.OpenPullRequests, len(snapshot.Files), len(snapshot.UpstreamFiles), len(snapshot.IssueAndPullRequestEvents))
+	t.Logf("open pull requests=%d files=%d upstream files=%d events=%d deleted branch events=%d",
+		snapshot.OpenPullRequests, len(snapshot.Files), len(snapshot.UpstreamFiles), len(snapshot.IssueAndPullRequestEvents),
+		len(snapshot.DeletedBranchEvents))
 	for _, event := range snapshot.IssueAndPullRequestEvents {
 		t.Logf("event %s bot=%t %s", event.Actor.Login, event.Actor.IsBot, event.At.Format(time.DateOnly))
 	}

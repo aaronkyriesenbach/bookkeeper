@@ -31,10 +31,12 @@ func (input Input) branchActivity(branch forge.Branch) time.Time {
 
 func (input Input) repositoryActivity() time.Time {
 	snapshot := input.Snapshot
-	events := slices.Clone(snapshot.IssueAndPullRequestEvents)
-	if creator := snapshot.Repository.Creator; creator != nil {
-		events = append(events, forge.Event{Actor: *creator, At: snapshot.Repository.CreatedAt})
+	var creator forge.Actor
+	if named := snapshot.Repository.Creator; named != nil {
+		creator = *named
 	}
+	events := slices.Concat(snapshot.IssueAndPullRequestEvents, snapshot.DeletedBranchEvents)
+	events = append(events, forge.Event{Actor: creator, At: snapshot.Repository.CreatedAt})
 	newest := input.newestHumanEvent(events)
 	for _, branch := range snapshot.Branches {
 		if activity := input.branchActivity(branch); activity.After(newest) {
