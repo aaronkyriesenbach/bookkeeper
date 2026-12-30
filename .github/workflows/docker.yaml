@@ -1,0 +1,67 @@
+name: Release and Build Docker Image
+
+on:
+  push:
+    branches:
+      - "**"
+
+jobs:
+  checks:
+    name: Build, vet, test, lint, and vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version: latest
+
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  yamllint:
+    uses: >-
+      aaronkyriesenbach/workflows/.github/workflows/yamllint.yaml@master
+    permissions:
+      contents: read
+
+  release-please:
+    needs: [checks, yamllint]
+    if: >
+      github.ref_name == 'master' &&
+      needs.checks.result == 'success' &&
+      needs.yamllint.result == 'success'
+    uses: >-
+      aaronkyriesenbach/workflows/.github/workflows/release-please.yaml@master
+    permissions:
+      contents: write
+      pull-requests: write
+
+  docker:
+    needs: [checks, yamllint, release-please]
+    if: >
+      always() && needs.checks.result == 'success' &&
+      needs.yamllint.result == 'success' &&
+      (github.ref_name != 'master' ||
+        needs.release-please.outputs.release_created == 'true')
+    uses: >-
+      aaronkyriesenbach/workflows/.github/workflows/docker-build-push.yaml@master
+    with:
+      version: ${{ needs.release-please.outputs.version }}
+    permissions:
+      contents: read
+      packages: write
