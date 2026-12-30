@@ -1,6 +1,6 @@
 # bookkeeper v1 spec
 
-Status: revised after pre-implementation review, pending approval. Implementation not started.
+Status: implemented, not yet released.
 
 ## Purpose
 
@@ -251,12 +251,9 @@ A CronJob on the `platform` cluster through `catalyst`: state on an iSCSI volume
 
 An action that the running version cannot perform, or that the app has not been granted permission for, behaves as `notify`, so bookkeeper never promises an action it cannot take. Deleting branches needs Contents write; archiving and deleting repositories need Administration write. Every action also needs read access to Contents, Pull requests and Issues, because without it activity could be hidden. When the action becomes possible, rule 8 starts a fresh countdown.
 
-## To verify in milestone 1
+## Verified against GitHub and Apprise
 
-- Whether an app installed on a user account can delete that user's repositories.
-
-Answered:
-
+- An app installed on a user account with Administration write can archive and delete that user's repositories.
 - A read-only installation sees classic protection and, on public repositories, rulesets.
 - It sees a fork's open, closed and merged pull requests against upstream.
 - An installation with Contents write deletes branches with `updateRefs` and `beforeOid`, including ones containing workflow files. A moved or missing ref fails with a generic error. GitHub refuses protected and default branches.
