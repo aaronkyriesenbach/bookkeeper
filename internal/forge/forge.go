@@ -5,7 +5,10 @@ import (
 	"errors"
 )
 
-var ErrTipMoved = errors.New("branch tip moved since it was evaluated")
+var (
+	ErrTipMoved          = errors.New("branch tip moved since it was evaluated")
+	ErrRepositoryChanged = errors.New("repository changed since it was evaluated")
+)
 
 type Forge interface {
 	Capabilities() Capabilities

@@ -71,6 +71,7 @@ type Forge interface {
 
 - `Inspect` returns either a complete snapshot or an error. There are no partial snapshots, which is what enforces fail closed.
 - `DeleteBranch` deletes only if the tip still equals `branch.Tip`.
+- `ArchiveRepository` and `DeleteRepository` act only if the repository still matches `repo.Revision`, an opaque value `Inspect` reads before anything else. Otherwise they return `ErrRepositoryChanged`.
 - Authorship, bot status, protection, pull requests and merge state arrive as neutral fields. No GitHub type leaves `forge/github`.
 
 `policy` turns a snapshot and resolved settings into a verdict per item: ignored (with reason), ineligible (with reason), active, unstarted, or stale.
@@ -188,7 +189,7 @@ No new permissions. Every action behaves as `notify`.
 2. `schedule`: run time, rounding, next run.
 3. `notify`: rendering, splitting, Apprise client (N1-N3).
 4. `runner`: `notify` items, problems, exit codes, read-only dry run (R3).
-5. `catalyst`: CronJob app, iSCSI PVC, ExternalSecret for app keys, config, `appriseNotifiers`, image in `versions.ts`. Confirm a failed Job raises an alert.
+5. `catalyst`, on the `platform` cluster: CronJob app, iSCSI PVC, app key set through Pulumi into OpenBao (`bookkeeper/github-app-private-key`) and read through an ExternalSecret, config, `appriseNotifiers`, image in `versions.ts`. Confirm a failed Job raises an alert.
 6. Deploy with `dryRun: true`, review, then switch it off.
 
 Exit: a week of scheduled runs with correct digests and no repeats.
@@ -214,7 +215,7 @@ Add Administration write.
 2. `forge/github`: archive and delete.
 3. `server`: `serve`, health endpoint, graceful shutdown, no overlapping runs.
 4. End-to-end run on disposable repositories.
-5. Deploy with `action: archive`; document `delete` and that it also removes private forks.
+5. Deploy with `action: archive`; document `delete`, and that it never removes a non-public repository that has forks.
 
 Exit: v1.0.0.
 
@@ -222,7 +223,7 @@ Exit: v1.0.0.
 
 - Approve this plan and the spec revision.
 - Create and install each GitHub App, and approve each permission increase.
-- Put private keys in AWS Secrets Manager.
+- Supply each GitHub App private key to the infra repo's Pulumi secrets stack, which writes it to OpenBao (`bookkeeper/github-app-private-key`).
 - Create the disposable test repositories, or authorise their creation.
 - Turn `dryRun` off, and review queued actions before the first deletions and archives.
 

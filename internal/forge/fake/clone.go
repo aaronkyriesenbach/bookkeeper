@@ -30,6 +30,10 @@ func cloneRepository(repository forge.Repository) forge.Repository {
 		creator := *repository.Creator
 		repository.Creator = &creator
 	}
+	if repository.ForkCount != nil {
+		forks := *repository.ForkCount
+		repository.ForkCount = &forks
+	}
 	return repository
 }
 

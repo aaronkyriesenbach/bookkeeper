@@ -137,7 +137,7 @@ func (f *Forge) ArchiveRepository(_ context.Context, repository forge.Repository
 	if err := f.attempt(call, f.capabilities.ArchiveRepository); err != nil {
 		return err
 	}
-	index, err := f.find(repository.ID)
+	index, err := f.findUnchanged(repository)
 	if err != nil {
 		return err
 	}
@@ -151,7 +151,7 @@ func (f *Forge) DeleteRepository(_ context.Context, repository forge.Repository)
 	if err := f.attempt(call, f.capabilities.DeleteRepository); err != nil {
 		return err
 	}
-	index, err := f.find(repository.ID)
+	index, err := f.findUnchanged(repository)
 	if err != nil {
 		return err
 	}
@@ -187,6 +187,17 @@ func (f *Forge) find(id forge.RepositoryID) (int, error) {
 	index := f.index(id)
 	if index < 0 {
 		return 0, fmt.Errorf("repository %q: %w", id, ErrNotFound)
+	}
+	return index, nil
+}
+
+func (f *Forge) findUnchanged(expected forge.Repository) (int, error) {
+	index, err := f.find(expected.ID)
+	if err != nil {
+		return 0, err
+	}
+	if f.snapshots[index].Repository.Revision != expected.Revision {
+		return 0, forge.ErrRepositoryChanged
 	}
 	return index, nil
 }

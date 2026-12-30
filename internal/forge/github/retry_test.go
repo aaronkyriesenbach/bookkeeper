@@ -82,7 +82,7 @@ func TestReadsAreRetriedAfterTransientNetworkErrors(t *testing.T) {
 					t.Fatalf("%s: Inspect(): %v", match, err)
 				}
 
-				if !reflect.DeepEqual(got, forkSnapshot()) {
+				if !reflect.DeepEqual(withoutRevision(t, got), forkSnapshot()) {
 					t.Errorf("%s: snapshot = %+v", match, got)
 				}
 				if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(sleeper.durations, want) {

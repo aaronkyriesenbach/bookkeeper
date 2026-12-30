@@ -119,7 +119,7 @@ func (p *pass) act(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		attempted, succeeded, err := p.recheckAndPerform(ctx, latest, next.item)
+		attempted, succeeded, err := p.recheckAndPerform(ctx, latest, next)
 		if err != nil {
 			return err
 		}
@@ -134,7 +134,8 @@ func (p *pass) act(ctx context.Context) error {
 	return nil
 }
 
-func (p *pass) recheckAndPerform(ctx context.Context, latest view, item store.Item) (attempted, succeeded bool, err error) {
+func (p *pass) recheckAndPerform(ctx context.Context, latest view, next candidate) (attempted, succeeded bool, err error) {
+	item := next.item
 	branch, found := latest.branch(item.Branch)
 	if item.Branch != "" && !found {
 		return false, false, p.state.ForgetItem(item)
@@ -142,6 +143,11 @@ func (p *pass) recheckAndPerform(ctx context.Context, latest view, item store.It
 	state, step, err := p.evaluate(latest, item)
 	if err != nil || step.Kind != countdown.StepAct {
 		return false, false, err
+	}
+	if item.Branch != "" && branch.Tip != next.tip {
+		p.Log.Info("not acting: the branch moved during this run", "repository", fullName(latest.repository()),
+			"branch", item.Branch, "evaluated", next.tip, "sha", branch.Tip)
+		return false, false, nil
 	}
 	succeeded, err = p.perform(ctx, latest, item, branch, state.Terms.Action)
 	return true, succeeded, err
@@ -179,6 +185,9 @@ func (p *pass) perform(
 	case errors.Is(failure, forge.ErrTipMoved):
 		result = store.ResultTipMoved
 		log.Info("not done: the branch moved since it was evaluated")
+	case errors.Is(failure, forge.ErrRepositoryChanged):
+		result = store.ResultNotDone
+		log.Info("not done: the repository changed since it was evaluated")
 	case failure != nil:
 		done, checkFailure := happened(ctx, latest.listing.forge, repository, item, action)
 		switch {

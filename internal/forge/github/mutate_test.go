@@ -13,7 +13,21 @@ import (
 	"github.com/aaronkyriesenbach/bookkeeper/internal/forge/github"
 )
 
-var writeEverything = map[string]string{"metadata": "read", "contents": "write", "administration": "write"}
+var writeEverything = map[string]string{
+	"metadata": "read", "contents": "write", "pull_requests": "read", "issues": "read", "administration": "write",
+}
+
+func grant(contents, pullRequests, issues, administration string) map[string]string {
+	permissions := map[string]string{"metadata": "read"}
+	for name, level := range map[string]string{
+		"contents": contents, "pull_requests": pullRequests, "issues": issues, "administration": administration,
+	} {
+		if level != "" {
+			permissions[name] = level
+		}
+	}
+	return permissions
+}
 
 func mutable(t *testing.T) (*fakeGitHub, *fakeRepository, *github.Forge, *sleeps) {
 	t.Helper()
@@ -61,14 +75,17 @@ func TestCapabilitiesFollowTheGrantedPermissions(t *testing.T) {
 		want        forge.Capabilities
 	}{
 		{name: "none"},
-		{name: "read only", permissions: map[string]string{"contents": "read", "administration": "read"}},
-		{name: "other writes", permissions: map[string]string{"issues": "write", "pull_requests": "write"}},
-		{name: "contents", permissions: map[string]string{"contents": "write"}, want: forge.Capabilities{DeleteBranch: true}},
+		{name: "read only", permissions: grant("read", "read", "read", "read")},
+		{name: "other writes", permissions: grant("read", "write", "write", "")},
+		{name: "contents", permissions: grant("write", "read", "read", ""), want: forge.Capabilities{DeleteBranch: true}},
 		{
 			name:        "administration",
-			permissions: map[string]string{"contents": "read", "administration": "write"},
+			permissions: grant("read", "read", "read", "write"),
 			want:        forge.Capabilities{ArchiveRepository: true, DeleteRepository: true},
 		},
+		{name: "no contents", permissions: grant("", "read", "read", "write")},
+		{name: "no pull requests", permissions: grant("write", "", "read", "write")},
+		{name: "no issues", permissions: grant("write", "read", "", "write")},
 		{
 			name:        "both",
 			permissions: writeEverything,
@@ -209,12 +226,11 @@ func TestDeleteBranchRefusesAnIncompleteBranch(t *testing.T) {
 func TestMutationsRefuseAnythingButTheEvaluatedRepository(t *testing.T) {
 	tests := []struct {
 		name    string
-		prepare func(*fakeGitHub, *fakeRepository) forge.Repository
+		prepare func(*fakeGitHub, *fakeRepository, forge.Repository) forge.Repository
 	}{
 		{
 			name: "renamed and a new repository has the old name",
-			prepare: func(_ *fakeGitHub, r *fakeRepository) forge.Repository {
-				evaluated := listed(r)
+			prepare: func(_ *fakeGitHub, r *fakeRepository, evaluated forge.Repository) forge.Repository {
 				r.repository.ID = new(int64(2))
 				r.repository.NodeID = new("R_2")
 				return evaluated
@@ -222,8 +238,7 @@ func TestMutationsRefuseAnythingButTheEvaluatedRepository(t *testing.T) {
 		},
 		{
 			name: "renamed and the old name redirects",
-			prepare: func(f *fakeGitHub, r *fakeRepository) forge.Repository {
-				evaluated := listed(r)
+			prepare: func(f *fakeGitHub, r *fakeRepository, evaluated forge.Repository) forge.Repository {
 				r.repository.Name = new("renamed")
 				r.repository.FullName = new("alice/renamed")
 				f.intercept = func(key string, _ *http.Request) *response {
@@ -237,35 +252,37 @@ func TestMutationsRefuseAnythingButTheEvaluatedRepository(t *testing.T) {
 		},
 		{
 			name: "transferred",
-			prepare: func(_ *fakeGitHub, r *fakeRepository) forge.Repository {
+			prepare: func(_ *fakeGitHub, r *fakeRepository, evaluated forge.Repository) forge.Repository {
 				r.repository.Owner = user("bob")
-				return forge.Repository{ID: "1", Owner: "alice", Name: "project"}
+				return evaluated
 			},
 		},
 		{
 			name: "another account",
-			prepare: func(_ *fakeGitHub, _ *fakeRepository) forge.Repository {
-				return forge.Repository{ID: "1", Owner: "bob", Name: "project"}
+			prepare: func(_ *fakeGitHub, _ *fakeRepository, evaluated forge.Repository) forge.Repository {
+				evaluated.Owner = "bob"
+				return evaluated
 			},
 		},
 		{
 			name: "no ID",
-			prepare: func(_ *fakeGitHub, _ *fakeRepository) forge.Repository {
-				return forge.Repository{Owner: "alice", Name: "project"}
+			prepare: func(_ *fakeGitHub, _ *fakeRepository, evaluated forge.Repository) forge.Repository {
+				evaluated.ID = ""
+				return evaluated
 			},
 		},
 		{
 			name: "cannot be read again",
-			prepare: func(f *fakeGitHub, r *fakeRepository) forge.Repository {
+			prepare: func(f *fakeGitHub, _ *fakeRepository, evaluated forge.Repository) forge.Repository {
 				f.intercept = failing("GET /repos/alice/project", http.StatusNotFound, "Not Found")
-				return listed(r)
+				return evaluated
 			},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fake, repository, connected, _ := mutable(t)
-			evaluated := test.prepare(fake, repository)
+			evaluated := test.prepare(fake, repository, inspected(t, fake, connected, repository))
 
 			for name, mutate := range mutations(connected, evaluated) {
 				if err := mutate(context.Background()); err == nil {
@@ -281,7 +298,7 @@ func TestMutationsRefuseAnythingButTheEvaluatedRepository(t *testing.T) {
 func TestArchiveRepository(t *testing.T) {
 	fake, repository, connected, _ := mutable(t)
 
-	if err := connected.ArchiveRepository(context.Background(), listed(repository)); err != nil {
+	if err := connected.ArchiveRepository(context.Background(), inspected(t, fake, connected, repository)); err != nil {
 		t.Fatalf("ArchiveRepository(): %v", err)
 	}
 
@@ -319,6 +336,7 @@ func TestArchiveRepositoryThatIsAlreadyArchived(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fake, repository, connected, _ := mutable(t)
 			repository.repository.Archived = new(true)
+			evaluated := inspected(t, fake, connected, repository)
 			reads := 0
 			fake.intercept = func(key string, _ *http.Request) *response {
 				if key != "GET /repos/alice/project" {
@@ -330,7 +348,7 @@ func TestArchiveRepositoryThatIsAlreadyArchived(t *testing.T) {
 				return nil
 			}
 
-			err := connected.ArchiveRepository(context.Background(), listed(repository))
+			err := connected.ArchiveRepository(context.Background(), evaluated)
 
 			if (err == nil) != test.want {
 				t.Errorf("ArchiveRepository() error = %v, want success %t", err, test.want)
@@ -356,6 +374,7 @@ func TestArchiveRepositoryReportsOtherAnswers(t *testing.T) {
 	for name, answer := range answers {
 		t.Run(name, func(t *testing.T) {
 			fake, repository, connected, _ := mutable(t)
+			evaluated := inspected(t, fake, connected, repository)
 			fake.intercept = func(key string, _ *http.Request) *response {
 				if key == "PATCH /repos/alice/project" {
 					return answer
@@ -366,7 +385,7 @@ func TestArchiveRepositoryReportsOtherAnswers(t *testing.T) {
 				return nil
 			}
 
-			if err := connected.ArchiveRepository(context.Background(), listed(repository)); err == nil {
+			if err := connected.ArchiveRepository(context.Background(), evaluated); err == nil {
 				t.Error("ArchiveRepository() succeeded")
 			}
 		})
@@ -376,7 +395,7 @@ func TestArchiveRepositoryReportsOtherAnswers(t *testing.T) {
 func TestDeleteRepository(t *testing.T) {
 	fake, repository, connected, _ := mutable(t)
 
-	if err := connected.DeleteRepository(context.Background(), listed(repository)); err != nil {
+	if err := connected.DeleteRepository(context.Background(), inspected(t, fake, connected, repository)); err != nil {
 		t.Fatalf("DeleteRepository(): %v", err)
 	}
 
@@ -403,6 +422,7 @@ func TestMutationsAreNeverRetried(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for operation, prefix := range writes {
 				fake, repository, connected, sleeper := mutable(t)
+				evaluated := inspected(t, fake, connected, repository)
 				var attempts atomic.Int32
 				fake.intercept = func(key string, _ *http.Request) *response {
 					if !strings.HasPrefix(key, prefix) {
@@ -412,7 +432,7 @@ func TestMutationsAreNeverRetried(t *testing.T) {
 					return answer
 				}
 
-				err := mutations(connected, listed(repository))[operation](context.Background())
+				err := mutations(connected, evaluated)[operation](context.Background())
 
 				if err == nil || attempts.Load() != 1 || len(sleeper.durations) != 0 {
 					t.Errorf("%s: error %v, attempts %d, sleeps %v", operation, err, attempts.Load(), sleeper.durations)

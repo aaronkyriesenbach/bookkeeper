@@ -213,6 +213,27 @@ func TestForgeArchiveAndDeleteRepository(t *testing.T) {
 	}
 }
 
+func TestForgeRefusesAChangedRepository(t *testing.T) {
+	seed := snapshot("one")
+	seed.Repository.Revision = "second"
+	f := fake.New(everything, seed)
+	stale := forge.Repository{ID: "one", Revision: "first"}
+
+	failures := []error{
+		f.ArchiveRepository(context.Background(), stale),
+		f.DeleteRepository(context.Background(), stale),
+	}
+
+	for _, err := range failures {
+		if !errors.Is(err, forge.ErrRepositoryChanged) {
+			t.Errorf("error = %v, want %v", err, forge.ErrRepositoryChanged)
+		}
+	}
+	if got := f.Mutations(); len(got) != 0 {
+		t.Errorf("Mutations() = %+v, want none", got)
+	}
+}
+
 func TestForgeRefusesUnsupportedMutations(t *testing.T) {
 	f := fake.New(forge.Capabilities{}, snapshot("one"))
 	repository := forge.Repository{ID: "one"}

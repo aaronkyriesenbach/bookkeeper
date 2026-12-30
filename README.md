@@ -54,8 +54,15 @@ that personal account or organization, with these repository permissions:
 | Administration | none | Write, to archive or delete repositories |
 
 An action the app has not been granted behaves as `notify` (one notice when an
-item becomes stale). Permissions are read when a run starts. Once an action
-becomes possible, its items start a new countdown.
+item becomes stale). Every action also needs read access to Contents, Pull
+requests and Issues, so that no activity is hidden from it. Permissions are read
+when a run starts. Once an action becomes possible, its items start a new
+countdown.
+
+Deleting a private or internal repository also deletes its private forks. With
+repository action `delete`, bookkeeper therefore never deletes a repository that
+is not public and has forks, or whose fork count is unknown. Archiving and
+`notify` are not affected.
 
 Set `appId` to the app's ID and `privateKeyFile` to a private key generated for
 it.

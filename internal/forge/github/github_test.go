@@ -108,12 +108,12 @@ func TestRepositories(t *testing.T) {
 		{
 			ID: "1", Owner: "alice", Name: "project", Visibility: forge.VisibilityPrivate, Archived: true,
 			DefaultBranch: "main", Topics: []string{"go", "cli"}, CreatedAt: day(1),
-			Creator: &forge.Actor{Login: "alice"},
+			Creator: &forge.Actor{Login: "alice"}, ForkCount: new(0),
 		},
 		{
 			ID: "2", Owner: "alice", Name: "tool", Visibility: forge.VisibilityPublic, Fork: true,
 			DefaultBranch: "main", CreatedAt: day(1),
-			Creator: &forge.Actor{Login: "alice"},
+			Creator: &forge.Actor{Login: "alice"}, ForkCount: new(0),
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

@@ -129,7 +129,7 @@ func forkSnapshot() forge.Snapshot {
 			ID: "2", Owner: "alice", Name: "tool", Visibility: forge.VisibilityPublic, Fork: true,
 			Upstream:      &forge.Upstream{Owner: "bob", Name: "tool", DefaultBranch: "trunk"},
 			DefaultBranch: "main", CreatedAt: day(1),
-			Creator: &alice,
+			Creator: &alice, ForkCount: new(0),
 		},
 		Branches: []forge.Branch{
 			{
@@ -195,6 +195,15 @@ func forkSnapshot() forge.Snapshot {
 	}
 }
 
+func withoutRevision(t *testing.T, snapshot forge.Snapshot) forge.Snapshot {
+	t.Helper()
+	if snapshot.Repository.Revision == "" {
+		t.Error("snapshot has no revision")
+	}
+	snapshot.Repository.Revision = ""
+	return snapshot
+}
+
 func inspectFork(t *testing.T, w world) (forge.Snapshot, error) {
 	t.Helper()
 	connected := w.connect(&sleeps{})
@@ -211,6 +220,7 @@ func TestInspectFork(t *testing.T) {
 			t.Fatalf("page size %d: Inspect(): %v", pageSize, err)
 		}
 
+		got = withoutRevision(t, got)
 		want := forkSnapshot()
 		if !reflect.DeepEqual(got.Repository, want.Repository) {
 			t.Errorf("page size %d: repository = %+v, want %+v", pageSize, got.Repository, want.Repository)

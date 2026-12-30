@@ -20,6 +20,7 @@ const (
 	branchRefPrefix        = "refs/heads/"
 	deletedRefOID          = "0000000000000000000000000000000000000000"
 	alreadyArchivedMessage = "Repository was archived so is read-only."
+	readPermission         = "read"
 	writePermission        = "write"
 	updateRefsMutation     = `mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}`
 )
@@ -48,11 +49,25 @@ type archiveRequest struct {
 	Archived bool `json:"archived"`
 }
 
-func grantedCapabilities(contents, administration string) forge.Capabilities {
+type permissionLevels struct {
+	contents       string
+	pullRequests   string
+	issues         string
+	administration string
+}
+
+func canRead(level string) bool {
+	return level == readPermission || level == writePermission
+}
+
+func grantedCapabilities(granted permissionLevels) forge.Capabilities {
+	if !canRead(granted.contents) || !canRead(granted.pullRequests) || !canRead(granted.issues) {
+		return forge.Capabilities{}
+	}
 	return forge.Capabilities{
-		DeleteBranch:      contents == writePermission,
-		ArchiveRepository: administration == writePermission,
-		DeleteRepository:  administration == writePermission,
+		DeleteBranch:      granted.contents == writePermission,
+		ArchiveRepository: granted.administration == writePermission,
+		DeleteRepository:  granted.administration == writePermission,
 	}
 }
 
@@ -113,7 +128,7 @@ func (f *Forge) archiveRepository(ctx context.Context, repository forge.Reposito
 	if !f.capabilities.ArchiveRepository {
 		return errors.ErrUnsupported
 	}
-	if _, err := f.confirmRepository(ctx, repository); err != nil {
+	if err := f.confirmUnchanged(ctx, repository); err != nil {
 		return err
 	}
 	path := repositoryPath(repository.Owner, repository.Name)
@@ -146,7 +161,7 @@ func (f *Forge) deleteRepository(ctx context.Context, repository forge.Repositor
 	if !f.capabilities.DeleteRepository {
 		return errors.ErrUnsupported
 	}
-	if _, err := f.confirmRepository(ctx, repository); err != nil {
+	if err := f.confirmUnchanged(ctx, repository); err != nil {
 		return err
 	}
 	path := repositoryPath(repository.Owner, repository.Name)
@@ -180,6 +195,24 @@ func (f *Forge) confirmRepository(ctx context.Context, expected forge.Repository
 			repositoryID(detail), detail.GetOwner().GetLogin(), detail.GetName(), expected.ID)
 	}
 	return detail, nil
+}
+
+func (f *Forge) confirmUnchanged(ctx context.Context, evaluated forge.Repository) error {
+	if evaluated.Revision == "" {
+		return errors.New("refusing a repository that was not inspected")
+	}
+	detail, err := f.confirmRepository(ctx, evaluated)
+	if err != nil {
+		return err
+	}
+	revision, err := repositoryRevision(detail)
+	if err != nil {
+		return err
+	}
+	if revision != evaluated.Revision {
+		return forge.ErrRepositoryChanged
+	}
+	return nil
 }
 
 func (f *Forge) change(request *http.Request, want int) (body []byte, err error) {

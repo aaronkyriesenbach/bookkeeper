@@ -44,7 +44,9 @@ An item is eligible when all of these hold.
 | Not ignored | yes | yes |
 | Archived | The repository must not be archived | Only with `includeArchived`, and never to archive it again |
 | Open pull requests | Not the head or base of one | None, when `blockOnOpenPRs` |
-| Other | Not default, not protected, and merged unless `includeUnmerged` | |
+| Other | Not default, not protected, and merged unless `includeUnmerged` | With action `delete`: public, or reported to have no forks |
+
+Deleting a private or internal repository also deletes its private forks. With action `delete`, a repository that is not public is therefore ineligible if it has forks or its fork count is unknown. Archiving and `notify` are not affected.
 
 Only eligible, stale items have a countdown.
 
@@ -112,9 +114,11 @@ These are not configurable.
 - Never delete a default or protected branch. Protected covers classic branch protection and any active ruleset that blocks deletion. GitHub does not enforce rulesets on private repositories of free plans, and says so; only classic protection counts there.
 - A branch that shares no history with the default branch is not contained in it.
 - Never delete a branch that is the head or base of an open pull request, including an upstream one.
+- Never delete a private or internal repository that has forks, or whose fork count is unknown.
 - Fail closed: if any read needed to judge an item fails or is incomplete, take no action on it. A failed lookup never means "none".
 - Re-check activity and eligibility immediately before acting.
-- Delete a branch only if its tip is still the commit that was evaluated.
+- Delete a branch only if its tip is still the commit that was evaluated at the start of the run. A branch whose tip has moved since is not deleted in that run, even if it is still stale. It keeps its countdown unless the re-check finds activity or lost eligibility.
+- Archive or delete a repository only if it still matches what the re-check read when it began: last push, open issue and pull request count, topics, archived state, visibility and fork count. These are compared once more just before acting. A changed repository is left alone, is not a problem, and keeps its countdown for a later run to judge. A change that alters none of these, such as a new comment, is not detected at this step.
 - Attempt no more than `maxActionsPerRun` actions in one run, oldest due time first, with previously failed actions last. The rest keep their countdowns and are announced once as queued.
 - Record every action, with the commit SHA for branches, in the log and in the state database. The record is written before the action is attempted.
 
@@ -236,7 +240,7 @@ branches:
 
 ## Deployment
 
-A CronJob on cluster0 through `catalyst`: state on an iSCSI volume (the image runs as UID 65532, so set `fsGroup: 65532`), secrets through External Secrets, `bookkeeper` added to `appriseNotifiers`, `concurrencyPolicy: Forbid`, and `schedule` and `timezone` set to match the CronJob.
+A CronJob on the `platform` cluster through `catalyst`: state on an iSCSI volume (the image runs as UID 65532, so set `fsGroup: 65532`), the GitHub App private key set through Pulumi into OpenBao (`bookkeeper/github-app-private-key`) and delivered by External Secrets, `bookkeeper` added to `appriseNotifiers`, `concurrencyPolicy: Forbid`, and `schedule` and `timezone` set to match the CronJob.
 
 ## Milestones
 
@@ -245,16 +249,16 @@ A CronJob on cluster0 through `catalyst`: state on an iSCSI volume (the image ru
 3. Countdowns and branch deletion.
 4. Repository archive and delete, and `serve` mode.
 
-An action that the running version cannot perform, or that the app has not been granted permission for, behaves as `notify`, so bookkeeper never promises an action it cannot take. Deleting branches needs Contents write; archiving and deleting repositories need Administration write. When the action becomes possible, rule 8 starts a fresh countdown.
+An action that the running version cannot perform, or that the app has not been granted permission for, behaves as `notify`, so bookkeeper never promises an action it cannot take. Deleting branches needs Contents write; archiving and deleting repositories need Administration write. Every action also needs read access to Contents, Pull requests and Issues, because without it activity could be hidden. When the action becomes possible, rule 8 starts a fresh countdown.
 
 ## To verify in milestone 1
 
 - Whether an app installed on a user account can delete that user's repositories.
-- Whether the app can see a fork's open pull request against upstream. It can see closed and merged ones.
 
 Answered:
 
 - A read-only installation sees classic protection and, on public repositories, rulesets.
+- It sees a fork's open, closed and merged pull requests against upstream.
 - An installation with Contents write deletes branches with `updateRefs` and `beforeOid`, including ones containing workflow files. A moved or missing ref fails with a generic error. GitHub refuses protected and default branches.
 
 - The repository activity API returns nothing older than about early 2023, so head commits and first seen cover older history.

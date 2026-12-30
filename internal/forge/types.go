@@ -39,6 +39,8 @@ type Repository struct {
 	Topics        []string
 	CreatedAt     time.Time
 	Creator       *Actor
+	ForkCount     *int
+	Revision      string
 }
 
 type Upstream struct {

@@ -28,6 +28,7 @@ const (
 	ReasonIgnorePattern       Reason = "branch matches an ignore pattern"
 	ReasonArchived            Reason = "repository is archived"
 	ReasonAlreadyArchived     Reason = "repository is already archived"
+	ReasonPrivateForks        Reason = "not public and may have forks, which deleting it would delete too"
 	ReasonDefaultBranch       Reason = "default branch"
 	ReasonProtectedBranch     Reason = "protected branch"
 	ReasonOpenPullRequestHead Reason = "head of an open pull request"
@@ -148,7 +149,14 @@ func (input Input) repositoryIneligibleReason(settings config.RepositorySettings
 	if settings.BlockOnOpenPRs && input.hasOpenPullRequests() {
 		return ReasonOpenPullRequests
 	}
+	if settings.Action == config.ActionDelete && deletionReachesForks(input.Snapshot.Repository) {
+		return ReasonPrivateForks
+	}
 	return ""
+}
+
+func deletionReachesForks(repository forge.Repository) bool {
+	return repository.Visibility != forge.VisibilityPublic && (repository.ForkCount == nil || *repository.ForkCount > 0)
 }
 
 func (input Input) hasOpenPullRequests() bool {

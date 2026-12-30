@@ -31,7 +31,9 @@ func mergedStaleBranch() forge.Branch {
 
 func staleSnapshot() forge.Snapshot {
 	return forge.Snapshot{
-		Repository: forge.Repository{DefaultBranch: "main", CreatedAt: daysAgo(900), Creator: &human},
+		Repository: forge.Repository{
+			DefaultBranch: "main", Visibility: forge.VisibilityPublic, CreatedAt: daysAgo(900), Creator: &human,
+		},
 		Branches: []forge.Branch{
 			{Name: "main", Default: true, HeadAuthor: human, HeadAuthoredAt: daysAgo(500)},
 		},
@@ -228,6 +230,14 @@ func TestJudgeBranchStaleOnceOpenPullRequestCloses(t *testing.T) {
 	}
 }
 
+func forked(visibility forge.Visibility, forks *int, action config.Action) func(*policy.Input, *config.RepositorySettings) {
+	return func(in *policy.Input, s *config.RepositorySettings) {
+		in.Snapshot.Repository.Visibility = visibility
+		in.Snapshot.Repository.ForkCount = forks
+		s.Action = action
+	}
+}
+
 func TestJudgeRepositoryEligibility(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -301,6 +311,44 @@ func TestJudgeRepositoryEligibility(t *testing.T) {
 			},
 			wantStatus: policy.StatusIneligible,
 			wantReason: policy.ReasonAlreadyArchived,
+		},
+		{
+			name:       "private repository with forks is not deleted",
+			change:     forked(forge.VisibilityPrivate, new(1), config.ActionDelete),
+			wantStatus: policy.StatusIneligible,
+			wantReason: policy.ReasonPrivateForks,
+		},
+		{
+			name:       "internal repository with an unknown fork count is not deleted",
+			change:     forked(forge.VisibilityInternal, nil, config.ActionDelete),
+			wantStatus: policy.StatusIneligible,
+			wantReason: policy.ReasonPrivateForks,
+		},
+		{
+			name:       "repository of unknown visibility with forks is not deleted",
+			change:     forked("", new(2), config.ActionDelete),
+			wantStatus: policy.StatusIneligible,
+			wantReason: policy.ReasonPrivateForks,
+		},
+		{
+			name:       "private repository without forks is deleted",
+			change:     forked(forge.VisibilityPrivate, new(0), config.ActionDelete),
+			wantStatus: policy.StatusStale,
+		},
+		{
+			name:       "public repository with forks is deleted",
+			change:     forked(forge.VisibilityPublic, new(3), config.ActionDelete),
+			wantStatus: policy.StatusStale,
+		},
+		{
+			name:       "private repository with forks is archived",
+			change:     forked(forge.VisibilityPrivate, new(1), config.ActionArchive),
+			wantStatus: policy.StatusStale,
+		},
+		{
+			name:       "private repository with an unknown fork count is announced",
+			change:     forked(forge.VisibilityPrivate, nil, config.ActionNotify),
+			wantStatus: policy.StatusStale,
 		},
 		{
 			name: "repository file ignores the repository",

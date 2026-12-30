@@ -100,7 +100,12 @@ func New(ctx context.Context, account config.Account, options Options) (*Forge, 
 	if err != nil {
 		return nil, err
 	}
-	connected.capabilities = grantedCapabilities(permissions.GetContents(), permissions.GetAdministration())
+	connected.capabilities = grantedCapabilities(permissionLevels{
+		contents:       permissions.GetContents(),
+		pullRequests:   permissions.GetPullRequests(),
+		issues:         permissions.GetIssues(),
+		administration: permissions.GetAdministration(),
+	})
 	return connected, nil
 }
 
@@ -207,6 +212,7 @@ func convertListedRepository(source *gh.Repository) (forge.Repository, error) {
 		DefaultBranch: source.GetDefaultBranch(),
 		Topics:        append([]string(nil), source.Topics...),
 		CreatedAt:     source.CreatedAt.Time,
+		ForkCount:     source.ForksCount,
 	}
 	switch repository.Visibility {
 	case forge.VisibilityPublic, forge.VisibilityPrivate, forge.VisibilityInternal:

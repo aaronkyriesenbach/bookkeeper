@@ -108,6 +108,9 @@ func (f *Forge) openRepository(ctx context.Context, expected forge.Repository) (
 	if repository.ID != expected.ID || !strings.EqualFold(repository.Owner, f.account) {
 		return openedRepository{}, fmt.Errorf("now names repository %s of %s, not %q", repository.ID, repository.Owner, expected.ID)
 	}
+	if repository.Revision, err = repositoryRevision(detail); err != nil {
+		return openedRepository{}, err
+	}
 	opened := openedRepository{
 		detail:   detail,
 		path:     repositoryPath(repository.Owner, repository.Name),
