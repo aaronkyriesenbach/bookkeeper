@@ -6,20 +6,31 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	maxAttempts            = 5
-	maxServerErrorAttempts = 3
-	serverErrorBackoff     = time.Second
-	secondaryLimitBackoff  = time.Minute
-	graphQLRateLimitedType = "RATE_LIMITED"
+	maxAttempts             = 5
+	maxServerErrorAttempts  = 3
+	maxNetworkErrorAttempts = 3
+	serverErrorBackoff      = time.Second
+	networkErrorBackoff     = time.Second
+	secondaryLimitBackoff   = time.Minute
+	graphQLRateLimitedType  = "RATE_LIMITED"
+	serverClosedIdleMessage = "http: server closed idle connection"
 )
+
+type graphQLQueryKey struct{}
+
+func isRead(request *http.Request) bool {
+	return request.Method == http.MethodGet || request.Context().Value(graphQLQueryKey{}) != nil
+}
 
 type deadlineTransport struct {
 	base    http.RoundTripper
@@ -55,23 +66,26 @@ type retryTransport struct {
 }
 
 func (t *retryTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if !isRead(request) {
+		return t.base.RoundTrip(request)
+	}
 	ctx := request.Context()
 	var waited time.Duration
+	networkErrors := 0
 	for attempt := 1; ; attempt++ {
-		response, err := t.base.RoundTrip(request)
-		if err != nil {
-			return nil, err
-		}
-		wait, retry, err := t.retryDelay(request, response, attempt)
-		if err != nil {
-			return nil, errors.Join(err, response.Body.Close())
+		response, body, err := t.exchange(request)
+		var wait time.Duration
+		var retry bool
+		switch {
+		case err == nil:
+			wait, retry = t.retryDelay(request, response, body, attempt)
+		case ctx.Err() == nil && transientNetworkError(err):
+			networkErrors++
+			wait, retry = time.Duration(networkErrors)*networkErrorBackoff, networkErrors < maxNetworkErrorAttempts
 		}
 		replayable := request.Body == nil || request.GetBody != nil
 		if !retry || !replayable || attempt == maxAttempts || waited+wait > t.maxWait {
-			return response, nil
-		}
-		if err := response.Body.Close(); err != nil {
-			return nil, err
+			return response, err
 		}
 		if err := t.sleep(ctx, wait); err != nil {
 			return nil, err
@@ -86,40 +100,58 @@ func (t *retryTransport) RoundTrip(request *http.Request) (*http.Response, error
 	}
 }
 
-func (t *retryTransport) retryDelay(request *http.Request, response *http.Response, attempt int) (time.Duration, bool, error) {
+func (t *retryTransport) exchange(request *http.Request) (*http.Response, []byte, error) {
+	response, err := t.base.RoundTrip(request)
+	if err != nil {
+		return nil, nil, err
+	}
+	body, err := io.ReadAll(response.Body)
+	if closeErr := response.Body.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	return response, body, nil
+}
+
+func transientNetworkError(err error) bool {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), serverClosedIdleMessage) {
+		return true
+	}
+	networkError, ok := errors.AsType[net.Error](err)
+	return ok && networkError.Timeout()
+}
+
+func (t *retryTransport) retryDelay(
+	request *http.Request,
+	response *http.Response,
+	body []byte,
+	attempt int,
+) (time.Duration, bool) {
 	switch response.StatusCode {
 	case http.StatusForbidden, http.StatusTooManyRequests:
-		body, err := bufferBody(response)
-		if err != nil {
-			return 0, false, err
-		}
 		limited := response.StatusCode == http.StatusTooManyRequests ||
 			response.Header.Get("Retry-After") != "" ||
 			response.Header.Get("X-RateLimit-Remaining") == "0" ||
 			strings.Contains(strings.ToLower(string(body)), "secondary rate limit")
 		if !limited {
-			return 0, false, nil
+			return 0, false
 		}
-		wait, retry := t.rateLimitDelay(response.Header, attempt)
-		return wait, retry, nil
+		return t.rateLimitDelay(response.Header, attempt)
 	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		retry := request.Method == http.MethodGet && attempt < maxServerErrorAttempts
-		return time.Duration(attempt) * serverErrorBackoff, retry, nil
+		return time.Duration(attempt) * serverErrorBackoff, retry
 	case http.StatusOK:
-		if !strings.HasSuffix(request.URL.Path, "/graphql") {
-			return 0, false, nil
+		if !strings.HasSuffix(request.URL.Path, "/graphql") || !graphQLRateLimited(body) {
+			return 0, false
 		}
-		body, err := bufferBody(response)
-		if err != nil {
-			return 0, false, err
-		}
-		if !graphQLRateLimited(body) {
-			return 0, false, nil
-		}
-		wait, retry := t.rateLimitDelay(response.Header, attempt)
-		return wait, retry, nil
+		return t.rateLimitDelay(response.Header, attempt)
 	}
-	return 0, false, nil
+	return 0, false
 }
 
 func (t *retryTransport) rateLimitDelay(header http.Header, attempt int) (time.Duration, bool) {
@@ -132,15 +164,6 @@ func (t *retryTransport) rateLimitDelay(header http.Header, attempt int) (time.D
 		return max(time.Unix(reset, 0).Sub(t.now()), 0) + time.Second, err == nil
 	}
 	return secondaryLimitBackoff << (attempt - 1), true
-}
-
-func bufferBody(response *http.Response) ([]byte, error) {
-	body, err := io.ReadAll(response.Body)
-	if closeErr := response.Body.Close(); err == nil {
-		err = closeErr
-	}
-	response.Body = io.NopCloser(bytes.NewReader(body))
-	return body, err
 }
 
 func graphQLRateLimited(body []byte) bool {

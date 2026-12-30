@@ -59,7 +59,7 @@ func (p *pass) evaluateRepositories(ctx context.Context) error {
 }
 
 func (p *pass) evaluateRepository(ctx context.Context, listed *listing, repository forge.Repository) error {
-	inspected, ok, err := p.read(ctx, listed, repository)
+	inspected, ok, err := p.read(ctx, listed, repository, "")
 	if err != nil || !ok {
 		return err
 	}
@@ -82,13 +82,34 @@ func (p *pass) evaluateRepository(ctx context.Context, listed *listing, reposito
 	return p.forgetVanishedBranches(inspected)
 }
 
-func (p *pass) inspect(ctx context.Context, listed *listing, repository forge.Repository) (forge.Snapshot, bool, error) {
-	snapshot, err := listed.forge.Inspect(ctx, repository)
-	if ctx.Err() != nil {
-		return forge.Snapshot{}, false, fmt.Errorf("run interrupted: %w", ctx.Err())
+func inspectItem(
+	ctx context.Context,
+	target forge.Forge,
+	repository forge.Repository,
+	branch string,
+) (forge.Snapshot, error) {
+	var snapshot forge.Snapshot
+	var err error
+	if branch == "" {
+		snapshot, err = target.Inspect(ctx, repository)
+	} else {
+		snapshot, err = target.InspectBranch(ctx, repository, branch)
 	}
 	if err == nil && snapshot.Repository.ID != repository.ID {
 		err = errors.New("the answer describes a different repository")
+	}
+	return snapshot, err
+}
+
+func (p *pass) inspect(
+	ctx context.Context,
+	listed *listing,
+	repository forge.Repository,
+	branch string,
+) (forge.Snapshot, bool, error) {
+	snapshot, err := inspectItem(ctx, listed.forge, repository, branch)
+	if ctx.Err() != nil {
+		return forge.Snapshot{}, false, fmt.Errorf("run interrupted: %w", ctx.Err())
 	}
 	if err != nil {
 		return forge.Snapshot{}, false, p.report(store.Problem{
@@ -101,8 +122,13 @@ func (p *pass) inspect(ctx context.Context, listed *listing, repository forge.Re
 	return snapshot, true, nil
 }
 
-func (p *pass) read(ctx context.Context, listed *listing, repository forge.Repository) (view, bool, error) {
-	snapshot, ok, err := p.inspect(ctx, listed, repository)
+func (p *pass) read(
+	ctx context.Context,
+	listed *listing,
+	repository forge.Repository,
+	branch string,
+) (view, bool, error) {
+	snapshot, ok, err := p.inspect(ctx, listed, repository, branch)
 	if err != nil || !ok {
 		return view{}, false, err
 	}

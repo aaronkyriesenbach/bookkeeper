@@ -19,20 +19,27 @@ const networkPullRequestsQuery = `query($owner:String!,$name:String!,$cursor:Str
 	`nodes{name associatedPullRequests(states:[OPEN],first:50){pageInfo{hasNextPage}` +
 	`nodes{number baseRepository{nameWithOwner}}}}}}}`
 
+const branchPullRequestsQuery = `query($owner:String!,$name:String!,$ref:String!){` +
+	`repository(owner:$owner,name:$name){ref(qualifiedName:$ref){` +
+	`name associatedPullRequests(states:[OPEN],first:50){pageInfo{hasNextPage}` +
+	`nodes{number baseRepository{nameWithOwner}}}}}}`
+
 type graphQLRefs struct {
 	PageInfo *graphQLPageInfo `json:"pageInfo"`
-	Nodes    []struct {
-		Name                   string `json:"name"`
-		AssociatedPullRequests *struct {
-			PageInfo *graphQLPageInfo `json:"pageInfo"`
-			Nodes    []struct {
-				Number         int `json:"number"`
-				BaseRepository *struct {
-					NameWithOwner string `json:"nameWithOwner"`
-				} `json:"baseRepository"`
-			} `json:"nodes"`
-		} `json:"associatedPullRequests"`
-	} `json:"nodes"`
+	Nodes    []graphQLRef     `json:"nodes"`
+}
+
+type graphQLRef struct {
+	Name                   string `json:"name"`
+	AssociatedPullRequests *struct {
+		PageInfo *graphQLPageInfo `json:"pageInfo"`
+		Nodes    []struct {
+			Number         int `json:"number"`
+			BaseRepository *struct {
+				NameWithOwner string `json:"nameWithOwner"`
+			} `json:"baseRepository"`
+		} `json:"nodes"`
+	} `json:"associatedPullRequests"`
 }
 
 type pullRequestKey struct {
@@ -53,6 +60,22 @@ type pullRequests struct {
 
 func (p *pullRequests) addOpen(base string, number int) {
 	p.open[pullRequestKey{base: strings.ToLower(base), number: number}] = true
+}
+
+func (p *pullRequests) addOpenFromRef(ref graphQLRef) error {
+	associated := ref.AssociatedPullRequests
+	if associated == nil || associated.PageInfo == nil || associated.PageInfo.HasNextPage {
+		return fmt.Errorf("pull requests of branch %q are incomplete", ref.Name)
+	}
+	for _, pull := range associated.Nodes {
+		base := ""
+		if pull.BaseRepository != nil {
+			base = pull.BaseRepository.NameWithOwner
+		}
+		p.addOpen(base, pull.Number)
+		p.openHeads[ref.Name] = true
+	}
+	return nil
 }
 
 func (f *Forge) listPullRequests(ctx context.Context, path string, use func(*gh.PullRequest)) error {
@@ -139,19 +162,32 @@ func (f *Forge) networkPullRequests(ctx context.Context, repository forge.Reposi
 				return nil, errors.New("answer has no refs")
 			}
 			for _, ref := range answer.Refs.Nodes {
-				associated := ref.AssociatedPullRequests
-				if associated == nil || associated.PageInfo == nil || associated.PageInfo.HasNextPage {
-					return nil, fmt.Errorf("pull requests of branch %q are incomplete", ref.Name)
-				}
-				for _, pull := range associated.Nodes {
-					base := ""
-					if pull.BaseRepository != nil {
-						base = pull.BaseRepository.NameWithOwner
-					}
-					pulls.addOpen(base, pull.Number)
-					pulls.openHeads[ref.Name] = true
+				if err := pulls.addOpenFromRef(ref); err != nil {
+					return nil, err
 				}
 			}
 			return answer.Refs.PageInfo, nil
 		})
+}
+
+func (f *Forge) branchNetworkPullRequests(
+	ctx context.Context,
+	repository forge.Repository,
+	branch string,
+	pulls *pullRequests,
+) error {
+	answer, err := f.query(ctx, graphQLRequest{
+		Query:     branchPullRequestsQuery,
+		Variables: graphQLVariables{Owner: repository.Owner, Name: repository.Name, Ref: branchRefPrefix + branch},
+	})
+	if err == nil && (answer.Ref == nil || answer.Ref.Name != branch) {
+		err = errors.New("answer does not describe the ref")
+	}
+	if err == nil {
+		err = pulls.addOpenFromRef(*answer.Ref)
+	}
+	if err != nil {
+		return fmt.Errorf("pull requests of branch %q: %w", branch, err)
+	}
+	return nil
 }

@@ -99,6 +99,36 @@ func TestForgeSnapshotsAreCopies(t *testing.T) {
 	}
 }
 
+func TestForgeInspectBranchReturnsOnlyThatBranch(t *testing.T) {
+	f := fake.New(everything, snapshot("one"))
+	var calls []fake.Call
+	f.Intercept = func(call fake.Call) error {
+		calls = append(calls, call)
+		return nil
+	}
+	seed := snapshot("one")
+	want := forge.Snapshot{Repository: seed.Repository, Branches: seed.Branches[1:2], Files: seed.Files}
+
+	got, err := f.InspectBranch(context.Background(), forge.Repository{ID: "one"}, "topic")
+	if err != nil {
+		t.Fatalf("InspectBranch(): %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("InspectBranch() = %+v, want %+v", got, want)
+	}
+	missing, err := f.InspectBranch(context.Background(), forge.Repository{ID: "one"}, "gone")
+	if err != nil || len(missing.Branches) != 0 || missing.Repository.ID != "one" {
+		t.Errorf("InspectBranch(gone) = %+v, %v; want no branches", missing, err)
+	}
+	if _, err := f.InspectBranch(context.Background(), forge.Repository{ID: "two"}, "topic"); !errors.Is(err, fake.ErrNotFound) {
+		t.Errorf("InspectBranch(unknown) error = %v, want %v", err, fake.ErrNotFound)
+	}
+	wantCall := fake.Call{Method: fake.MethodInspectBranch, Repository: "one", Branch: "topic"}
+	if len(calls) != 3 || calls[0] != wantCall {
+		t.Errorf("calls = %+v, want first %+v", calls, wantCall)
+	}
+}
+
 func TestForgeSetSnapshotReplacesAndAdds(t *testing.T) {
 	f := fake.New(everything, snapshot("one"))
 	changed := snapshot("one")

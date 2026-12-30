@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -80,13 +81,15 @@ func (a branchActivity) deletedBranchEvents(listed []listedBranch) []forge.Event
 	return newest.events()
 }
 
-func (f *Forge) branchActivity(ctx context.Context, path string) (branchActivity, error) {
+func (f *Forge) branchActivity(ctx context.Context, path string, filter url.Values) (branchActivity, error) {
 	activity := branchActivity{
 		pushes:    map[string]newestByActor{},
 		creations: map[string]newestByActor{},
 		deletions: newestByActor{},
 	}
-	err := f.getPages(ctx, path+"/activity?per_page=100", func(body []byte) error {
+	query := url.Values{"per_page": {"100"}}
+	maps.Copy(query, filter)
+	err := f.getPages(ctx, path+"/activity?"+query.Encode(), func(body []byte) error {
 		var page []*gh.RepositoryActivity
 		if err := json.Unmarshal(body, &page); err != nil {
 			return err

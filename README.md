@@ -3,11 +3,11 @@
 Find stale branches and repositories on GitHub and send notices through
 [Apprise](https://github.com/caronc/apprise-api).
 
-**Status:** early development. bookkeeper reports only: it cannot yet delete
-branches or archive or delete repositories. The `delete` and `archive` actions
-currently behave as `notify` (one notice when an item becomes stale), because
-the GitHub adapter reports no capabilities. See the [spec](docs/spec.md) for the
-intended behaviour and the [plan](docs/plan.md) for the milestones.
+**Status:** early development. bookkeeper can delete branches and archive or
+delete repositories when its GitHub App is allowed to. These actions destroy
+data, so keep `dryRun: true` until you have checked what it reports. See the
+[spec](docs/spec.md) for the behaviour and the [plan](docs/plan.md) for the
+milestones.
 
 ## Usage
 
@@ -45,12 +45,17 @@ A repository can be skipped with the `bookkeeper-ignore` topic, or with a
 Each entry in `forge.accounts` needs its own private GitHub App, installed on
 that personal account or organization, with these repository permissions:
 
-| Permission | Access |
-| --- | --- |
-| Metadata | Read |
-| Contents | Read |
-| Pull requests | Read |
-| Issues | Read |
+| Permission | To report | To act |
+| --- | --- | --- |
+| Metadata | Read | Read |
+| Contents | Read | Write, to delete branches |
+| Pull requests | Read | Read |
+| Issues | Read | Read |
+| Administration | none | Write, to archive or delete repositories |
+
+An action the app has not been granted behaves as `notify` (one notice when an
+item becomes stale). Permissions are read when a run starts. Once an action
+becomes possible, its items start a new countdown.
 
 Set `appId` to the app's ID and `privateKeyFile` to a private key generated for
 it.

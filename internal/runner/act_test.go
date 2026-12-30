@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aaronkyriesenbach/bookkeeper/internal/config"
@@ -49,6 +50,33 @@ func TestEveryActionRereadsTheRepository(t *testing.T) {
 	}
 }
 
+func TestBranchRechecksReadOnlyTheBranchAndRepositoryActionsTheWholeRepository(t *testing.T) {
+	h := newHarness(t, daily)
+	h.config.Branches.Notices = config.Notices{}
+	h.config.Repositories.Notices = config.Notices{}
+	h.config.Repositories.StaleAfter = config.Duration(90 * day)
+	snapshot := repository("1", "alice/one", branch("first", epoch), branch("second", epoch))
+	snapshot.Branches[0].HeadAuthoredAt = epoch
+	alice := h.fake("alice", snapshot)
+	var calls []string
+	alice.Intercept = func(call fake.Call) error {
+		calls = append(calls, strings.TrimSpace(string(call.Method)+" "+call.Branch))
+		return nil
+	}
+
+	h.run(at(90))
+
+	want := []string{
+		"Repositories", "Inspect",
+		"InspectBranch first", "DeleteBranch first",
+		"InspectBranch second", "DeleteBranch second",
+		"Inspect", "ArchiveRepository",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %q, want %q", calls, want)
+	}
+}
+
 type unanswered struct {
 	*fake.Forge
 }
@@ -81,7 +109,7 @@ func answersLost() []answerLost {
 	return []answerLost{
 		{
 			name: "branch deleted", action: config.ActionNotify, branches: []forge.Branch{branch("feature", epoch)},
-			mutation: fake.MethodDeleteBranch, check: fake.MethodInspect,
+			mutation: fake.MethodDeleteBranch, check: fake.MethodInspectBranch,
 			item: "feature", line: "deleted branch feature (was sha-feature)",
 		},
 		{
@@ -179,7 +207,7 @@ func TestAnUnresolvedActionIsNotAttemptedAgain(t *testing.T) {
 		case call.Method == fake.MethodDeleteBranch:
 			attempts++
 			return errTimedOut
-		case call.Method == fake.MethodInspect && attempts > 0:
+		case call.Method == fake.MethodInspectBranch && attempts > 0:
 			return errors.New("the check failed")
 		}
 		return nil
@@ -191,11 +219,11 @@ func TestAnUnresolvedActionIsNotAttemptedAgain(t *testing.T) {
 		switch call.Method {
 		case fake.MethodDeleteBranch:
 			attempts++
-		case fake.MethodInspect:
+		case fake.MethodInspectBranch:
 			if inspections++; inspections == 1 {
 				return errors.New("still unreadable")
 			}
-		case fake.MethodRepositories, fake.MethodArchiveRepository, fake.MethodDeleteRepository:
+		case fake.MethodRepositories, fake.MethodInspect, fake.MethodArchiveRepository, fake.MethodDeleteRepository:
 		}
 		return nil
 	}

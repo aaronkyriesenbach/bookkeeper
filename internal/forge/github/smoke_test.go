@@ -8,15 +8,20 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aaronkyriesenbach/bookkeeper/internal/config"
+	"github.com/aaronkyriesenbach/bookkeeper/internal/forge"
 	"github.com/aaronkyriesenbach/bookkeeper/internal/policy"
 )
 
-const smokeRepositoriesVariable = "BOOKKEEPER_SMOKE_REPOSITORIES"
+const (
+	smokeRepositoriesVariable = "BOOKKEEPER_SMOKE_REPOSITORIES"
+	smokeBranchComparisons    = 5
+)
 
 type readOnlyTransport struct {
 	token string
@@ -132,4 +137,31 @@ func smokeRepository(t *testing.T, settings config.Config, token, full string) {
 			branch.OpenPullRequestHead, branch.OpenPullRequestBase, branch.Merged)
 	}
 	t.Logf("%d branches: %v", len(snapshot.Branches), totals)
+	smokeInspectBranches(ctx, t, connected, counting, snapshot)
+}
+
+func smokeInspectBranches(
+	ctx context.Context,
+	t *testing.T,
+	connected *Forge,
+	counting *readOnlyTransport,
+	full forge.Snapshot,
+) {
+	compared := 0
+	for _, branch := range full.Branches {
+		if compared == smokeBranchComparisons || len(branch.Pushes)+len(branch.Creations) == 0 {
+			continue
+		}
+		compared++
+		counting.calls = 0
+		targeted, err := connected.InspectBranch(ctx, full.Repository, branch.Name)
+		if err != nil {
+			t.Fatalf("InspectBranch(%s) after %d calls: %v", branch.Name, counting.calls, err)
+		}
+		t.Logf("InspectBranch(%s): %d calls", branch.Name, counting.calls)
+		if !reflect.DeepEqual(targeted.Branches, []forge.Branch{branch}) {
+			t.Errorf("InspectBranch(%s) = %+v, Inspect has %+v", branch.Name, targeted.Branches, branch)
+		}
+	}
+	t.Logf("InspectBranch compared with Inspect on %d branches with recorded activity", compared)
 }

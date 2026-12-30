@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -22,83 +23,171 @@ func (f *Forge) Inspect(ctx context.Context, repository forge.Repository) (forge
 	return snapshot, nil
 }
 
+func (f *Forge) InspectBranch(ctx context.Context, repository forge.Repository, name string) (forge.Snapshot, error) {
+	snapshot, err := f.inspectBranch(ctx, repository, name)
+	if err != nil {
+		return forge.Snapshot{}, fmt.Errorf("inspect branch %s of %s/%s: %w", name, repository.Owner, repository.Name, err)
+	}
+	return snapshot, nil
+}
+
+type openedRepository struct {
+	detail     *gh.Repository
+	path       string
+	snapshot   forge.Snapshot
+	branches   []listedBranch
+	defaultTip string
+}
+
 func (f *Forge) inspect(ctx context.Context, expected forge.Repository) (forge.Snapshot, error) {
+	opened, err := f.openRepository(ctx, expected)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	snapshot := opened.snapshot
+	activity, err := f.branchActivity(ctx, opened.path, nil)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	pulls, err := f.relatedPullRequests(ctx, opened, opened.branches, f.networkPullRequests)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	snapshot.OpenPullRequests = len(pulls.open)
+	if snapshot.Branches, err = f.describeBranches(ctx, opened, opened.branches, activity, pulls); err != nil {
+		return forge.Snapshot{}, err
+	}
+	snapshot.IssueAndPullRequestEvents, err = f.issueAndPullRequestEvents(ctx, snapshot.Repository, pulls)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	snapshot.DeletedBranchEvents = activity.deletedBranchEvents(opened.branches)
+	return snapshot, nil
+}
+
+func (f *Forge) inspectBranch(ctx context.Context, expected forge.Repository, name string) (forge.Snapshot, error) {
+	opened, err := f.openRepository(ctx, expected)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	snapshot := opened.snapshot
+	index := slices.IndexFunc(opened.branches, func(b listedBranch) bool { return b.name == name })
+	if index < 0 {
+		return snapshot, nil
+	}
+	target := opened.branches[index : index+1]
+	activity, err := f.branchActivity(ctx, opened.path, url.Values{"ref": {branchRefPrefix + name}})
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	network := func(ctx context.Context, repository forge.Repository, pulls *pullRequests) error {
+		return f.branchNetworkPullRequests(ctx, repository, name, pulls)
+	}
+	pulls, err := f.relatedPullRequests(ctx, opened, target, network)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	if snapshot.Branches, err = f.describeBranches(ctx, opened, target, activity, pulls); err != nil {
+		return forge.Snapshot{}, err
+	}
+	return snapshot, nil
+}
+
+func (f *Forge) openRepository(ctx context.Context, expected forge.Repository) (openedRepository, error) {
 	if !strings.EqualFold(expected.Owner, f.account) {
-		return forge.Snapshot{}, fmt.Errorf("owner is not %s", f.account)
+		return openedRepository{}, fmt.Errorf("owner is not %s", f.account)
 	}
 	detail, err := f.getRepository(ctx, expected.Owner, expected.Name)
 	if err != nil {
-		return forge.Snapshot{}, err
+		return openedRepository{}, err
 	}
 	repository, err := convertRepository(detail)
 	if err != nil {
-		return forge.Snapshot{}, err
+		return openedRepository{}, err
 	}
 	if repository.ID != expected.ID || !strings.EqualFold(repository.Owner, f.account) {
-		return forge.Snapshot{}, fmt.Errorf("now names repository %s of %s, not %q", repository.ID, repository.Owner, expected.ID)
+		return openedRepository{}, fmt.Errorf("now names repository %s of %s, not %q", repository.ID, repository.Owner, expected.ID)
 	}
-	snapshot := forge.Snapshot{Repository: repository}
+	opened := openedRepository{
+		detail:   detail,
+		path:     repositoryPath(repository.Owner, repository.Name),
+		snapshot: forge.Snapshot{Repository: repository},
+	}
 	if upstream := repository.Upstream; upstream != nil {
-		if err := f.readUpstream(ctx, upstream, &snapshot); err != nil {
-			return forge.Snapshot{}, err
+		if err := f.readUpstream(ctx, upstream, &opened.snapshot); err != nil {
+			return openedRepository{}, err
 		}
 	}
+	if opened.branches, err = f.listBranches(ctx, opened.path); err != nil {
+		return openedRepository{}, err
+	}
+	if len(opened.branches) == 0 {
+		return opened, nil
+	}
+	index := slices.IndexFunc(opened.branches, func(b listedBranch) bool { return b.name == repository.DefaultBranch })
+	if index < 0 {
+		return openedRepository{}, fmt.Errorf("default branch %q is not listed", repository.DefaultBranch)
+	}
+	opened.defaultTip = opened.branches[index].tip
+	if opened.snapshot.Files, err = f.repositoryFiles(ctx, opened.path); err != nil {
+		return openedRepository{}, err
+	}
+	return opened, nil
+}
 
-	path := repositoryPath(repository.Owner, repository.Name)
-	branches, err := f.listBranches(ctx, path)
+func (f *Forge) relatedPullRequests(
+	ctx context.Context,
+	opened openedRepository,
+	branches []listedBranch,
+	network func(context.Context, forge.Repository, *pullRequests) error,
+) (pullRequests, error) {
+	repository := opened.snapshot.Repository
+	pulls, err := f.pullRequests(ctx, opened.detail, repository)
 	if err != nil {
-		return forge.Snapshot{}, err
-	}
-	var defaultTip string
-	if len(branches) > 0 {
-		index := slices.IndexFunc(branches, func(b listedBranch) bool { return b.name == repository.DefaultBranch })
-		if index < 0 {
-			return forge.Snapshot{}, fmt.Errorf("default branch %q is not listed", repository.DefaultBranch)
-		}
-		defaultTip = branches[index].tip
-		if snapshot.Files, err = f.repositoryFiles(ctx, path); err != nil {
-			return forge.Snapshot{}, err
-		}
-	}
-
-	activity, err := f.branchActivity(ctx, path)
-	if err != nil {
-		return forge.Snapshot{}, err
-	}
-	pulls, err := f.pullRequests(ctx, detail, repository)
-	if err != nil {
-		return forge.Snapshot{}, err
+		return pullRequests{}, err
 	}
 	if repository.Upstream != nil {
-		if err := f.upstreamPullRequests(ctx, detail, repository, branches, &pulls); err != nil {
-			return forge.Snapshot{}, err
+		if err := f.upstreamPullRequests(ctx, opened.detail, repository, branches, &pulls); err != nil {
+			return pullRequests{}, err
 		}
 	}
-	inNetwork := repository.Fork || detail.ForksCount == nil || *detail.ForksCount > 0
+	inNetwork := repository.Fork || opened.detail.ForksCount == nil || *opened.detail.ForksCount > 0
 	if inNetwork && len(branches) > 0 {
-		if err := f.networkPullRequests(ctx, repository, &pulls); err != nil {
-			return forge.Snapshot{}, err
+		if err := network(ctx, repository, &pulls); err != nil {
+			return pullRequests{}, err
 		}
 	}
-	snapshot.OpenPullRequests = len(pulls.open)
+	return pulls, nil
+}
 
+func (f *Forge) describeBranches(
+	ctx context.Context,
+	opened openedRepository,
+	branches []listedBranch,
+	activity branchActivity,
+	pulls pullRequests,
+) ([]forge.Branch, error) {
+	repository := opened.snapshot.Repository
+	var described []forge.Branch
 	heads := map[string]headCommit{}
-	rules := rulesReader{forge: f, path: path, public: repository.Visibility == forge.VisibilityPublic}
+	rules := rulesReader{forge: f, path: opened.path, public: repository.Visibility == forge.VisibilityPublic}
 	for _, listed := range branches {
 		head, known := heads[listed.tip]
 		if !known {
-			if head, err = f.headCommit(ctx, path, defaultTip, listed.tip); err != nil {
-				return forge.Snapshot{}, err
+			var err error
+			if head, err = f.headCommit(ctx, opened.path, opened.defaultTip, listed.tip); err != nil {
+				return nil, err
 			}
 			heads[listed.tip] = head
 		}
 		protected := listed.protected
 		if !protected && listed.name != repository.DefaultBranch {
+			var err error
 			if protected, err = rules.blockDeletion(ctx, listed.name); err != nil {
-				return forge.Snapshot{}, err
+				return nil, err
 			}
 		}
-		snapshot.Branches = append(snapshot.Branches, forge.Branch{
+		described = append(described, forge.Branch{
 			Name:                listed.name,
 			Tip:                 listed.tip,
 			HeadAuthor:          head.author,
@@ -116,12 +205,7 @@ func (f *Forge) inspect(ctx context.Context, expected forge.Repository) (forge.S
 			},
 		})
 	}
-
-	if snapshot.IssueAndPullRequestEvents, err = f.issueAndPullRequestEvents(ctx, repository, pulls); err != nil {
-		return forge.Snapshot{}, err
-	}
-	snapshot.DeletedBranchEvents = activity.deletedBranchEvents(branches)
-	return snapshot, nil
+	return described, nil
 }
 
 func (f *Forge) readUpstream(ctx context.Context, upstream *forge.Upstream, snapshot *forge.Snapshot) error {

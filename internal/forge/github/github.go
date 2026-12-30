@@ -65,9 +65,10 @@ func (o Options) retrying(authenticating http.RoundTripper) *retryTransport {
 }
 
 type Forge struct {
-	client  *gh.Client
-	baseURL *url.URL
-	account string
+	client       *gh.Client
+	baseURL      *url.URL
+	account      string
+	capabilities forge.Capabilities
 }
 
 var _ forge.Forge = (*Forge)(nil)
@@ -91,7 +92,16 @@ func New(ctx context.Context, account config.Account, options Options) (*Forge, 
 	if _, err := transport.Token(ctx); err != nil {
 		return nil, fmt.Errorf("account %s: authenticate installation: %w", account.Name, err)
 	}
-	return newForge(account.Name, options.BaseURL, options.retrying(transport))
+	permissions, err := transport.Permissions()
+	if err != nil {
+		return nil, fmt.Errorf("account %s: installation permissions: %w", account.Name, err)
+	}
+	connected, err := newForge(account.Name, options.BaseURL, options.retrying(transport))
+	if err != nil {
+		return nil, err
+	}
+	connected.capabilities = grantedCapabilities(permissions.GetContents(), permissions.GetAdministration())
+	return connected, nil
 }
 
 func newForge(account, baseURL string, transport http.RoundTripper) (*Forge, error) {
@@ -133,22 +143,6 @@ func (f *Forge) installationID(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("the app installation on %s is suspended", f.account)
 	}
 	return found.GetID(), nil
-}
-
-func (f *Forge) Capabilities() forge.Capabilities {
-	return forge.Capabilities{}
-}
-
-func (f *Forge) DeleteBranch(context.Context, forge.Repository, forge.Branch) error {
-	return fmt.Errorf("delete branch: %w", errors.ErrUnsupported)
-}
-
-func (f *Forge) ArchiveRepository(context.Context, forge.Repository) error {
-	return fmt.Errorf("archive repository: %w", errors.ErrUnsupported)
-}
-
-func (f *Forge) DeleteRepository(context.Context, forge.Repository) error {
-	return fmt.Errorf("delete repository: %w", errors.ErrUnsupported)
 }
 
 func (f *Forge) Repositories(ctx context.Context) ([]forge.Repository, error) {

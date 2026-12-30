@@ -109,6 +109,7 @@ type graphQLVariables struct {
 	Owner  string  `json:"owner"`
 	Name   string  `json:"name"`
 	Cursor *string `json:"cursor"`
+	Ref    string  `json:"ref,omitempty"`
 }
 
 type graphQLRequest struct {
@@ -124,6 +125,7 @@ type graphQLPageInfo struct {
 type graphQLRepository struct {
 	PullRequests *graphQLReviewedPullRequests `json:"pullRequests"`
 	Refs         *graphQLRefs                 `json:"refs"`
+	Ref          *graphQLRef                  `json:"ref"`
 }
 
 func (f *Forge) queryPages(
@@ -157,7 +159,8 @@ func (f *Forge) queryPages(
 }
 
 func (f *Forge) query(ctx context.Context, body graphQLRequest) (graphQLRepository, error) {
-	request, err := f.client.NewRequest(ctx, http.MethodPost, "graphql", body)
+	read := context.WithValue(ctx, graphQLQueryKey{}, true)
+	request, err := f.client.NewRequest(read, http.MethodPost, "graphql", body)
 	if err != nil {
 		return graphQLRepository{}, err
 	}

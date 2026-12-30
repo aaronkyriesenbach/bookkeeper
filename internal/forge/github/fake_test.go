@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,6 +54,8 @@ type response struct {
 	header map[string]string
 	body   string
 	stall  bool
+	abort  bool
+	reset  bool
 }
 
 type crossPull struct {
@@ -96,6 +99,8 @@ type fakeGitHub struct {
 	methods       []string
 	intercept     func(key string, request *http.Request) *response
 	release       chan struct{}
+	permissions   map[string]string
+	writes        []string
 
 	firstTokenLifetime time.Duration
 	tokensIssued       int
@@ -137,6 +142,13 @@ func (f *fakeGitHub) currentAuthorization() string {
 }
 
 func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, answer *response) {
+	if answer.reset {
+		f.reset(w)
+		return
+	}
+	if answer.abort && answer.status == 0 {
+		panic(http.ErrAbortHandler)
+	}
 	if answer.status != 0 {
 		for name, value := range answer.header {
 			w.Header().Set(name, value)
@@ -144,6 +156,10 @@ func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, answer *resp
 		w.WriteHeader(answer.status)
 		_, err := io.WriteString(w, answer.body)
 		f.check(err)
+	}
+	if answer.abort {
+		f.check(http.NewResponseController(w).Flush())
+		panic(http.ErrAbortHandler)
 	}
 	if !answer.stall {
 		return
@@ -155,6 +171,18 @@ func (f *fakeGitHub) answer(w http.ResponseWriter, r *http.Request, answer *resp
 	case <-r.Context().Done():
 	case <-f.release:
 	}
+}
+
+func (f *fakeGitHub) reset(w http.ResponseWriter) {
+	connection, _, err := http.NewResponseController(w).Hijack()
+	f.check(err)
+	tcp, ok := connection.(*net.TCPConn)
+	if !ok {
+		f.t.Error("not a TCP connection")
+		return
+	}
+	f.check(tcp.SetLinger(0))
+	f.check(tcp.Close())
 }
 
 func (f *fakeGitHub) add(repositories ...*fakeRepository) {
@@ -222,11 +250,17 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	segments := strings.Split(strings.Trim(r.URL.EscapedPath(), "/"), "/")
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		if bytes.HasPrefix(body, []byte(`{"query":"mutation`)) {
+			f.updateRefs(w, r, body)
+			return
+		}
 		f.graphQL(w, body)
 	case r.Method == http.MethodPost && len(segments) == 4 && segments[3] == "access_tokens":
 		token, expiry := f.issueToken()
 		w.WriteHeader(http.StatusCreated)
-		f.encode(w).check(f, map[string]string{"token": token, "expires_at": expiry.Format(time.RFC3339Nano)})
+		f.encode(w).token(f, tokenAnswer{Token: token, ExpiresAt: expiry.Format(time.RFC3339Nano), Permissions: f.permissions})
+	case (r.Method == http.MethodPatch || r.Method == http.MethodDelete) && len(segments) == 3 && segments[0] == "repos":
+		f.changeRepository(w, r, body, segments[1], segments[2])
 	case r.Method != http.MethodGet:
 		f.t.Errorf("unexpected request %s", key)
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -285,8 +319,11 @@ func (f *fakeGitHub) serveRepository(w http.ResponseWriter, r *http.Request, rep
 		start, end := f.window(w, r, len(repository.branches))
 		f.encode(w).branches(f, repository.branches[start:end])
 	case path == "activity":
-		start, end := f.cursorWindow(w, r, len(repository.activity))
-		f.encode(w).activity(f, repository.activity[start:end])
+		entries := repository.activityOf(r.URL.Query().Get("ref"))
+		start, end := f.cursorWindow(w, r, len(entries))
+		f.encode(w).activity(f, entries[start:end])
+	case len(rest) > 3 && rest[0] == "git" && rest[1] == "ref" && rest[2] == "heads":
+		f.serveRef(w, repository, strings.Join(rest[3:], "/"))
 	case path == "pulls":
 		f.servePulls(w, r, repository)
 	case path == "pulls/comments":
@@ -419,6 +456,7 @@ type graphQLRequest struct {
 		Owner  string  `json:"owner"`
 		Name   string  `json:"name"`
 		Cursor *string `json:"cursor"`
+		Ref    *string `json:"ref"`
 	} `json:"variables"`
 }
 
@@ -432,6 +470,10 @@ func (f *fakeGitHub) graphQL(w http.ResponseWriter, body []byte) {
 	if repository == nil {
 		_, err := io.WriteString(w, `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","message":"Could not resolve"}]}`)
 		f.check(err)
+		return
+	}
+	if request.Variables.Ref != nil {
+		f.singleRef(w, repository, *request.Variables.Ref)
 		return
 	}
 	offset := 0
@@ -537,7 +579,8 @@ func (f *fakeGitHub) encode(w io.Writer) encoder {
 	return encoder{json.NewEncoder(w)}
 }
 
-func (e encoder) check(f *fakeGitHub, value map[string]string) { f.check(e.Encode(value)) }
+func (e encoder) token(f *fakeGitHub, value tokenAnswer) { f.check(e.Encode(value)) }
+func (e encoder) ref(f *fakeGitHub, value *gh.Reference) { f.check(e.Encode(value)) }
 func (e encoder) installations(f *fakeGitHub, value []*gh.Installation) {
 	f.check(e.Encode(value))
 }
@@ -624,6 +667,7 @@ func newRepository(id int64, fullName string) *fakeRepository {
 	return &fakeRepository{
 		repository: &gh.Repository{
 			ID:            &id,
+			NodeID:        new("R_" + strconv.FormatInt(id, 10)),
 			Name:          &name,
 			FullName:      &fullName,
 			Owner:         user(owner),

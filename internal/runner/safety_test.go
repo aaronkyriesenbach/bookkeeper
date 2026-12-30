@@ -270,7 +270,7 @@ func TestR2UnreadableRepositoryLeavesTheIntentAndBlocksAnotherAttempt(t *testing
 	h.forges["alice"] = alice
 	inspections := 0
 	alice.Intercept = func(call fake.Call) error {
-		if call.Method == fake.MethodInspect {
+		if call.Method == fake.MethodInspectBranch {
 			if inspections++; inspections == 1 {
 				return errors.New("unreadable")
 			}

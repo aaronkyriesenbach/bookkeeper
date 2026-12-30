@@ -82,7 +82,7 @@ func (p *pass) outcome(ctx context.Context, action store.Action) (store.ActionRe
 		}
 		return store.ResultNotDone, true, nil
 	}
-	snapshot, ok, err := p.inspect(ctx, listed, repository)
+	snapshot, ok, err := p.inspect(ctx, listed, repository, action.Item.Branch)
 	if err != nil || !ok {
 		return "", false, err
 	}

@@ -2,7 +2,6 @@ package github_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"reflect"
 	"slices"
@@ -84,30 +83,6 @@ func TestNewFailures(t *testing.T) {
 				t.Errorf("New() = %v, want nil", connected)
 			}
 		})
-	}
-}
-
-func TestMutationsAreNotSupportedAndMakeNoRequests(t *testing.T) {
-	fake := newFakeGitHub(t)
-	connected := fake.connect(&sleeps{})
-	ctx := context.Background()
-	repository := forge.Repository{ID: "1", Owner: "alice", Name: "project"}
-
-	if got := connected.Capabilities(); got != (forge.Capabilities{}) {
-		t.Errorf("Capabilities() = %+v, want none", got)
-	}
-	failures := []error{
-		connected.DeleteBranch(ctx, repository, forge.Branch{Name: "topic", Tip: "abc"}),
-		connected.ArchiveRepository(ctx, repository),
-		connected.DeleteRepository(ctx, repository),
-	}
-	for _, err := range failures {
-		if !errors.Is(err, errors.ErrUnsupported) {
-			t.Errorf("error = %v, want %v", err, errors.ErrUnsupported)
-		}
-	}
-	if calls := fake.calls(); len(calls) != 0 {
-		t.Errorf("calls = %v, want none", calls)
 	}
 }
 

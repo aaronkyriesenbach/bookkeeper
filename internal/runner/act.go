@@ -112,7 +112,7 @@ func (p *pass) act(ctx context.Context) error {
 				"repository", fullName(next.repository), "branch", next.item.Branch)
 			continue
 		}
-		latest, ok, err := p.read(ctx, next.listing, next.repository)
+		latest, ok, err := p.read(ctx, next.listing, next.repository, next.item.Branch)
 		if err != nil {
 			return err
 		}
@@ -224,10 +224,7 @@ func happened(
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), actionTimeout)
 	defer cancel()
 	if item.Branch != "" {
-		snapshot, err := target.Inspect(bounded, repository)
-		if err == nil && snapshot.Repository.ID != repository.ID {
-			err = errors.New("the answer describes a different repository")
-		}
+		snapshot, err := inspectItem(bounded, target, repository, item.Branch)
 		if err != nil {
 			return false, err
 		}

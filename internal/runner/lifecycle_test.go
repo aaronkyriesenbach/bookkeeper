@@ -273,21 +273,20 @@ func TestRecheckBeforeActingSeesNewActivity(t *testing.T) {
 	alice := h.fake("alice", repository("1", "alice/one", feature))
 	h.runDays(90, 119)
 
-	inspections := 0
+	rechecks := 0
 	alice.Intercept = func(call fake.Call) error {
-		if call.Method == fake.MethodInspect {
-			if inspections++; inspections == 2 {
-				pushed := feature
-				pushed.Pushes = []forge.Event{{Actor: forge.Actor{Login: "alice"}, At: at(120)}}
-				alice.SetSnapshot(repository("1", "alice/one", pushed))
-			}
+		if call.Method == fake.MethodInspectBranch {
+			rechecks++
+			pushed := feature
+			pushed.Pushes = []forge.Event{{Actor: forge.Actor{Login: "alice"}, At: at(120)}}
+			alice.SetSnapshot(repository("1", "alice/one", pushed))
 		}
 		return nil
 	}
 	h.run(at(120))
 
-	if inspections != 2 || len(alice.Mutations()) != 0 {
-		t.Fatalf("inspections %d, mutations %v", inspections, alice.Mutations())
+	if rechecks != 1 || len(alice.Mutations()) != 0 {
+		t.Fatalf("rechecks %d, mutations %v", rechecks, alice.Mutations())
 	}
 	if _, found := h.countdown("1", "feature"); found {
 		t.Error("countdown kept for an active branch")
@@ -306,12 +305,9 @@ func TestFailedRecheckTakesNoActionAndUsesNoCapSlot(t *testing.T) {
 	)
 	h.runDays(90, 119)
 
-	inspections := 0
 	alice.Intercept = func(call fake.Call) error {
-		if call.Method == fake.MethodInspect && call.Repository == "1" {
-			if inspections++; inspections == 2 {
-				return errors.New("recheck failed")
-			}
+		if call.Method == fake.MethodInspectBranch && call.Repository == "1" {
+			return errors.New("recheck failed")
 		}
 		return nil
 	}

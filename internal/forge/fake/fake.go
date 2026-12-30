@@ -19,6 +19,7 @@ type Method string
 const (
 	MethodRepositories      Method = "Repositories"
 	MethodInspect           Method = "Inspect"
+	MethodInspectBranch     Method = "InspectBranch"
 	MethodDeleteBranch      Method = "DeleteBranch"
 	MethodArchiveRepository Method = "ArchiveRepository"
 	MethodDeleteRepository  Method = "DeleteRepository"
@@ -94,6 +95,24 @@ func (f *Forge) Inspect(_ context.Context, repository forge.Repository) (forge.S
 		return forge.Snapshot{}, err
 	}
 	return cloneSnapshot(f.snapshots[index]), nil
+}
+
+func (f *Forge) InspectBranch(_ context.Context, repository forge.Repository, name string) (forge.Snapshot, error) {
+	if err := f.intercept(Call{Method: MethodInspectBranch, Repository: repository.ID, Branch: name}); err != nil {
+		return forge.Snapshot{}, err
+	}
+	index, err := f.find(repository.ID)
+	if err != nil {
+		return forge.Snapshot{}, err
+	}
+	full := cloneSnapshot(f.snapshots[index])
+	snapshot := forge.Snapshot{Repository: full.Repository, Files: full.Files, UpstreamFiles: full.UpstreamFiles}
+	for _, branch := range full.Branches {
+		if branch.Name == name {
+			snapshot.Branches = []forge.Branch{branch}
+		}
+	}
+	return snapshot, nil
 }
 
 func (f *Forge) DeleteBranch(_ context.Context, repository forge.Repository, branch forge.Branch) error {
